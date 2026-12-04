@@ -62,6 +62,40 @@ The same tested installation engine produces two separate setup programs:
 - Other installed programs, DLLs, tools, and backup folders remain visible.
   Unrelated user files and display settings are preserved.
 
+## Backglass file menu commands
+
+The Designer setup registers the Windows file-type commands for both backglass
+formats after the Designer files are installed (setup runs elevated, so the
+entries are written machine-wide under `HKEY_CLASSES_ROOT`):
+
+- **Double-click** a `.B2SPro` or `.directB2S` file: the default `open` verb runs
+  `<Server folder>\B2SBackglassServerEXE.exe "<file>"`. The Server recognizes the
+  backglass extension, switches to its PureEXE start mode, and loads that backglass,
+  exactly as it does when VPX launches it. Windows starts the program in the folder
+  that contains the double-clicked file, which is where the Server looks for it.
+- **Right-click** a `.B2SPro` or `.directB2S` file: **Edit with B2S Pro Designer**
+  runs `<Designer folder>\B2SPro.exe "<file>"`, which opens the file in the Designer
+  (`.directB2S` files use the established import path). On Windows 11, commands added
+  this way can appear under **Show more options**; the setup marks the command with the
+  documented suppression exclusions so Explorer lists it in the modern menu where the
+  shell honors that setting.
+- Both extensions list the Designer in the **Open with** chooser, so the choice remains
+  available after other programs register for the same extensions.
+
+`.B2SPro` keeps the Pro icon and `.directB2S` keeps the legacy B2S icon. Both icon
+resources ship with the Server, so the Server setup refreshes the extension icons on
+its own and never points the extensions at a Designer folder.
+
+The Designer setup locates the Server that supplies the double-click target in the
+Server folder remembered from a previous setup run, then `B2SServer` inside the selected
+Visual Pinball folder, then the legacy `Tables` location, then the Visual Pinball folder
+itself. If none of those folders contains
+`B2SBackglassServerEXE.exe`, setup keeps every installed file and reports that the
+Server setup must be run and the Designer setup rerun. Windows per-user **Open with**
+choices are protected by a Windows-owned hash, so setup does not attempt to overwrite
+a choice the user already made; a machine-wide registration made by other B2S tools
+can be replaced when setup runs.
+
 ## Package sources
 
 For private development or offline installation, keep the applicable verified
@@ -121,5 +155,10 @@ Both setup programs request administrator permission when they start. The
 Designer setup never changes Server registration. Server setup runs the included
 official registration application only for a fresh Server installation. Updating
 an existing Server in the same folder preserves its established 32-bit and
-64-bit registrations. Registration is disabled during the sandbox self-test so
-development tests cannot change a live installation.
+64-bit registrations. Registration, file associations, extension icons, shortcuts, and menu commands are
+disabled during the sandbox self-test (`allowShellIntegration = false`) so development
+tests cannot change a live installation. The self-test does check the exact commands
+Windows receives: the double-click command targets the installed
+`B2SBackglassServerEXE.exe` with `"%1"`, the Designer menu command targets `B2SPro.exe`
+with `"%1"`, and the Server lookup prefers `B2SServer`, then `Tables`, then the Visual
+Pinball folder, with an explicitly selected Server folder taking precedence.

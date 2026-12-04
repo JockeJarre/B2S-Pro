@@ -573,7 +573,7 @@ namespace B2SPro.Setup
                     SetBusy(true, "Backing up and verifying the files this installation replaces...");
                     string recovery = await Task.Run(delegate { return plan.CreateRecovery(); });
                     SetBusy(true, "Backup verified. Installing files...");
-                    InstallResult result = await Task.Run(delegate { return plan.Execute(SetupEdition.ServerOnly && plan.IsFreshServer); });
+                    InstallResult result = await Task.Run(delegate { return plan.Execute(SetupEdition.ServerOnly && plan.IsFreshServer, true); });
                     SetBusy(false, SetupEdition.Product + " installation completed successfully.");
                     string message = result.BuildSummary();
                     message += "\r\nRecovery backup: " + recovery + "\r\nUse Restore Previous Setup to restore the files covered by this installation.";
@@ -1746,6 +1746,14 @@ namespace B2SPro.Setup
 
         public InstallResult Execute(bool registerServer)
         {
+            return Execute(registerServer, false);
+        }
+
+        // allowShellIntegration is true only for a real user installation. The sandbox
+        // self-test passes false so development tests cannot change Windows registration,
+        // file associations, shortcuts, or the menu commands of the tested machine.
+        public InstallResult Execute(bool registerServer, bool allowShellIntegration)
+        {
             if (_installDesigner) Directory.CreateDirectory(_designer);
             if (_installServer) Directory.CreateDirectory(_server);
             // These copies exist only long enough to roll back this install transaction.
@@ -1801,7 +1809,38 @@ namespace B2SPro.Setup
                     catch (Exception ex) { registrationError = ex.Message; }
                 }
 
-                return new InstallResult(_designer, _server, installed, preserved, retired, _freshServer, _installServer && registerServer, registrationError, false, null, false, null, _installDesigner, _installServer);
+                // The Designer setup installs the menu commands: double-click runs the backglass
+                // program found beside the selected Visual Pinball folder, and the right-click
+                // command starts the Designer. The Server setup only refreshes the icon resources
+                // that ship with it, and never points the extensions at a Designer folder.
+                string fileAssociationError = null;
+                bool fileAssociationsAttempted = false;
+                if (allowShellIntegration && (_installDesigner || _installServer))
+                {
+                    fileAssociationsAttempted = true;
+                    var shellErrors = new List<string>();
+                    // A remembered Server location covers nonstandard layouts; the Visual Pinball
+                    // folder layout covers a first install on a machine that only ran Server setup.
+                    string runtimeFolder = _installServer ? _server : ServerLocator.FindRuntimeFolder(_vpx, SetupPaths.Load()[2]);
+                    if (_installDesigner)
+                    {
+                        try
+                        {
+                            if (runtimeFolder == null)
+                                throw new FileNotFoundException("The installed B2S Server backglass program (" + FileAssociationManager.ServerExeName + ") was not found in the B2SServer, Tables, or Visual Pinball folder. Run B2SServerSetup.exe, then rerun this setup to register the backglass double-click and the Designer menu command.");
+                            FileAssociationManager.Register(_designer, runtimeFolder);
+                        }
+                        catch (Exception ex) { shellErrors.Add(ex.Message); }
+                    }
+                    if (runtimeFolder != null)
+                    {
+                        try { FileAssociationManager.RegisterIcons(runtimeFolder); }
+                        catch (Exception ex) { shellErrors.Add("The backglass file icons could not be updated: " + ex.Message); }
+                    }
+                    fileAssociationError = shellErrors.Count == 0 ? null : String.Join(" ", shellErrors.ToArray());
+                }
+
+                return new InstallResult(_designer, _server, installed, preserved, retired, _freshServer, _installServer && registerServer, registrationError, fileAssociationsAttempted, fileAssociationError, false, null, _installDesigner, _installServer);
             }
             catch
             {
@@ -2059,12 +2098,17 @@ namespace B2SPro.Setup
             else if (_installedServer) text.AppendLine(_freshServer ? "Live Server registration was skipped for this test." : "The existing B2S Server registration was left unchanged.");
             if (_fileAssociationsAttempted && _fileAssociationError == null)
             {
-                if (_installedDesigner) text.AppendLine(".B2SPro and .directB2S files were associated with the B2S Pro editor.");
+                if (_installedDesigner)
+                {
+                    text.AppendLine("Double-clicking a .B2SPro or .directB2S file now runs the B2S backglass (B2SBackglassServerEXE.exe).");
+                    text.AppendLine("Right-click a .B2SPro or .directB2S file and choose \"" + FileAssociationManager.DesignerVerbText + "\" to open it in the Designer.");
+                    text.AppendLine("The Designer is also listed in the \"Open with\" menu for both formats.");
+                }
                 text.AppendLine(".B2SPro files use the Pro icon; .directB2S files use the legacy B2S icon.");
             }
             else if (_fileAssociationsAttempted)
             {
-                text.AppendLine("WARNING: Backglass file associations could not be registered: " + _fileAssociationError);
+                text.AppendLine("WARNING: Backglass file associations and menu commands could not be registered: " + _fileAssociationError);
             }
             if (_shortcutsAttempted && _shortcutError == null)
             {
@@ -2080,27 +2124,74 @@ namespace B2SPro.Setup
 
     internal static class FileAssociationManager
     {
-        private const string B2SProProgId = "B2SPro.Backglass";
-        private const string LegacyProgId = "B2SPro.LegacyDirectB2S";
+        internal const string B2SProProgId = "B2SPro.Backglass";
+        internal const string LegacyProgId = "B2SPro.LegacyDirectB2S";
+        internal const string DesignerProgId = "B2SPro.Designer";
+        internal const string ServerExeName = "B2SBackglassServerEXE.exe";
+        internal const string DesignerExeName = "B2SPro.exe";
+        internal const string DesignerVerb = "EditWithB2SProDesigner";
+        internal const string DesignerVerbText = "Edit with B2S Pro Designer";
+        internal const string PlayVerbText = "Play B2S Backglass";
         private const uint AssociationChanged = 0x08000000;
         private const uint IdList = 0x0000;
+        private const string ProDescription = "B2S Pro Backglass";
+        private const string LegacyDescription = "directB2S Backglass";
+        private const string DesignerDescription = "B2S Pro Backglass Designer";
+        // Windows keeps verbs out of the modern context menu unless the program
+        // opts them back in with these suppression exclusions.
+        private static readonly string[] SuppressionExclusions =
+        {
+            "Windows.AppModel.AppExecContext",
+            "Windows.NoUserInterAction"
+        };
 
         [DllImport("shell32.dll")]
         private static extern void SHChangeNotify(uint eventId, uint flags, IntPtr item1, IntPtr item2);
 
+        // Double-click uses the default open verb, which runs the installed backglass program.
+        // The added menu command starts the Designer with the same file.
         public static void Register(string designerFolder, string serverFolder)
         {
-            string editor = GetEditorPath(designerFolder);
-            if (!File.Exists(editor)) throw new FileNotFoundException("B2SPro.exe was not found for file association registration.", editor);
+            string designer = GetDesignerPath(designerFolder);
+            string runtime = GetRuntimePath(serverFolder);
+            if (!File.Exists(designer)) throw new FileNotFoundException("B2SPro.exe was not found for file association registration.", designer);
+            if (!File.Exists(runtime)) throw new FileNotFoundException("B2SBackglassServerEXE.exe was not found for file association registration.", runtime);
 
-            using (RegistryKey extension = Registry.ClassesRoot.CreateSubKey(".B2SPro"))
-                extension.SetValue("", B2SProProgId);
-            using (RegistryKey legacyExtension = Registry.ClassesRoot.CreateSubKey(".directb2s"))
-                legacyExtension.SetValue("", LegacyProgId);
+            RegisterExtension(".B2SPro", B2SProProgId);
+            RegisterExtension(".directb2s", LegacyProgId);
 
-            RegisterFileType(B2SProProgId, ".B2SPro", editor, designerFolder);
-            RegisterFileType(LegacyProgId, ".directB2S", Path.Combine(serverFolder, "B2SBackglassServerEXE.exe"), designerFolder);
+            RegisterFileType(B2SProProgId, ProDescription, designer, runtime);
+            RegisterFileType(LegacyProgId, LegacyDescription, designer, runtime);
+
+            using (RegistryKey editor = Registry.ClassesRoot.CreateSubKey(DesignerProgId))
+            {
+                editor.SetValue("", DesignerDescription);
+                editor.SetValue("FriendlyTypeName", DesignerDescription);
+                SetEditorCommand(editor, designer);
+            }
+            using (RegistryKey application = Registry.ClassesRoot.CreateSubKey("Applications\\" + DesignerExeName))
+            {
+                application.SetValue("", DesignerDescription);
+                SetEditorCommand(application, designer);
+            }
             SHChangeNotify(AssociationChanged, IdList, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        private static void RegisterExtension(string extension, string progId)
+        {
+            using (RegistryKey key = Registry.ClassesRoot.CreateSubKey(extension))
+                key.SetValue("", progId);
+            // Keeps the Designer in the "Open with" list for both formats.
+            using (RegistryKey openWith = Registry.ClassesRoot.CreateSubKey(extension + "\\OpenWithProgids"))
+                openWith.SetValue(DesignerProgId, String.Empty, RegistryValueKind.String);
+        }
+
+        private static void SetEditorCommand(RegistryKey parent, string designer)
+        {
+            using (RegistryKey icon = parent.CreateSubKey("DefaultIcon"))
+                icon.SetValue("", Quote(designer) + ",0");
+            using (RegistryKey command = parent.CreateSubKey("shell\\open\\command"))
+                command.SetValue("", Quote(designer) + " \"%1\"");
         }
 
         // Extension-level icons remain independent of the user's opening application.
@@ -2119,16 +2210,31 @@ namespace B2SPro.Setup
             SHChangeNotify(AssociationChanged, IdList, IntPtr.Zero, IntPtr.Zero);
         }
 
-        private static void RegisterFileType(string progId, string description, string editor, string designerFolder)
+        private static void RegisterFileType(string progId, string description, string designer, string runtime)
         {
             using (RegistryKey fileType = Registry.ClassesRoot.CreateSubKey(progId))
             {
                 fileType.SetValue("", description);
                 fileType.SetValue("FriendlyTypeName", description);
                 using (RegistryKey icon = fileType.CreateSubKey("DefaultIcon"))
-                    icon.SetValue("", Quote(editor) + ",0");
-                using (RegistryKey command = fileType.CreateSubKey("shell\\open\\command"))
-                    command.SetValue("", BuildOpenCommand(designerFolder));
+                    icon.SetValue("", Quote(runtime) + ",0");
+
+                // shell\open is the verb Windows runs on double-click.
+                using (RegistryKey open = fileType.CreateSubKey("shell\\open"))
+                {
+                    open.SetValue("", PlayVerbText);
+                    using (RegistryKey command = open.CreateSubKey("command"))
+                        command.SetValue("", BuildRuntimeCommand(runtime));
+                }
+
+                using (RegistryKey verb = fileType.CreateSubKey("shell\\" + DesignerVerb))
+                {
+                    verb.SetValue("", DesignerVerbText);
+                    verb.SetValue("Icon", Quote(designer) + ",0");
+                    verb.SetValue("SuppressionExclusions", SuppressionExclusions, RegistryValueKind.MultiString);
+                    using (RegistryKey command = verb.CreateSubKey("command"))
+                        command.SetValue("", BuildDesignerCommand(designer));
+                }
             }
         }
 
@@ -2144,14 +2250,24 @@ namespace B2SPro.Setup
                 : ".directB2S";
         }
 
-        internal static string GetEditorPath(string designerFolder)
+        internal static string GetDesignerPath(string designerFolder)
         {
-            return Path.Combine(Path.GetFullPath(designerFolder), "B2SPro.exe");
+            return Path.Combine(Path.GetFullPath(designerFolder), DesignerExeName);
         }
 
-        internal static string BuildOpenCommand(string designerFolder)
+        internal static string GetRuntimePath(string serverFolder)
         {
-            return Quote(GetEditorPath(designerFolder)) + " \"%1\"";
+            return Path.Combine(Path.GetFullPath(serverFolder), ServerExeName);
+        }
+
+        internal static string BuildRuntimeCommand(string serverFolder)
+        {
+            return Quote(GetRuntimePath(serverFolder)) + " \"%1\"";
+        }
+
+        internal static string BuildDesignerCommand(string designerFolder)
+        {
+            return Quote(GetDesignerPath(designerFolder)) + " \"%1\"";
         }
 
         private static string Quote(string value)
@@ -2270,6 +2386,35 @@ namespace B2SPro.Setup
         {
             return Path.Combine(vpxRoot, "B2SServer");
         }
+
+        // The Designer setup never inspects or changes the Server, so the association
+        // code only needs the folder that already contains the installed backglass program.
+        // A fresh Server setup creates B2SServer; older layouts keep the Server in Tables
+        // or directly in the Visual Pinball folder.
+        public static string FindRuntimeFolder(string vpxRoot, string explicitServer)
+        {
+            foreach (string candidate in RuntimeCandidates(vpxRoot, explicitServer))
+                if (File.Exists(Path.Combine(candidate, FileAssociationManager.ServerExeName))) return candidate;
+            return null;
+        }
+
+        private static IEnumerable<string> RuntimeCandidates(string vpxRoot, string explicitServer)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string vpx = String.IsNullOrWhiteSpace(vpxRoot) ? null : Path.GetFullPath(vpxRoot.Trim());
+            foreach (string candidate in new[]
+            {
+                String.IsNullOrWhiteSpace(explicitServer) ? null : Path.GetFullPath(explicitServer.Trim()),
+                vpx == null ? null : Path.Combine(vpx, "B2SServer"),
+                vpx == null ? null : Path.Combine(vpx, "Tables"),
+                vpx
+            })
+            {
+                if (candidate == null || !Directory.Exists(candidate)) continue;
+                string normalized = candidate.TrimEnd(Path.DirectorySeparatorChar);
+                if (seen.Add(normalized)) yield return normalized;
+            }
+        }
     }
 
     internal static class SelfTest
@@ -2282,6 +2427,57 @@ namespace B2SPro.Setup
             string recorded = File.ReadAllText(receipt).Trim();
             if (!String.Equals(recorded, Hashing.Sha256(packagePath), StringComparison.OrdinalIgnoreCase))
                 throw new Exception(description + " wrote a package receipt that does not match the installed package.");
+        }
+
+        // The sandbox self-test never writes registration, associations, icons, shortcuts, or
+        // menu commands (Execute's default allowShellIntegration is false). These checks prove the
+        // exact commands Windows receives on double-click and right-click, and the Server folder
+        // the Designer setup selects for the backglass double-click target.
+        private static void AssertShellIntegration(string sandbox)
+        {
+            string designer = Path.Combine(sandbox, "ShellDesigner");
+            string server = Path.Combine(sandbox, "ShellServer");
+            Directory.CreateDirectory(designer);
+            Directory.CreateDirectory(server);
+
+            string expectedRuntime = "\"" + Path.Combine(server, "B2SBackglassServerEXE.exe") + "\" \"%1\"";
+            if (FileAssociationManager.BuildRuntimeCommand(server) != expectedRuntime)
+                throw new Exception("The double-click command does not run the Server backglass EXE with the selected file.");
+            string expectedDesigner = "\"" + Path.Combine(designer, "B2SPro.exe") + "\" \"%1\"";
+            if (FileAssociationManager.BuildDesignerCommand(designer) != expectedDesigner)
+                throw new Exception("The Designer menu command does not start B2SPro.exe with the selected file.");
+            if (FileAssociationManager.GetProgId(".B2SPro") != FileAssociationManager.B2SProProgId ||
+                FileAssociationManager.GetProgId(".directB2s") != FileAssociationManager.LegacyProgId)
+                throw new Exception("The Pro and legacy extensions do not map to their separate file types.");
+
+            string vpx = Path.Combine(sandbox, "ShellVpx");
+            Directory.CreateDirectory(vpx);
+            if (ServerLocator.FindRuntimeFolder(vpx, null) != null)
+                throw new Exception("The Server locator reported a backglass folder that contains no Server.");
+
+            string vpxServer = Path.Combine(vpx, "B2SServer");
+            string vpxTables = Path.Combine(vpx, "Tables");
+            Directory.CreateDirectory(vpxServer);
+            Directory.CreateDirectory(vpxTables);
+            File.WriteAllText(Path.Combine(vpxServer, "B2SBackglassServerEXE.exe"), "SERVER-EXE");
+            if (ServerLocator.FindRuntimeFolder(vpx, null) != vpxServer)
+                throw new Exception("The Server locator did not select the B2SServer folder.");
+
+            Directory.Delete(vpxServer, true);
+            File.WriteAllText(Path.Combine(vpxTables, "B2SBackglassServerEXE.exe"), "LEGACY-EXE");
+            if (ServerLocator.FindRuntimeFolder(vpx, null) != vpxTables)
+                throw new Exception("The Server locator did not fall back to the legacy Tables location.");
+
+            File.Delete(Path.Combine(vpxTables, "B2SBackglassServerEXE.exe"));
+            File.WriteAllText(Path.Combine(vpx, "B2SBackglassServerEXE.exe"), "IN-TREE-EXE");
+            if (ServerLocator.FindRuntimeFolder(vpx, null) != vpx)
+                throw new Exception("The Server locator did not fall back to the Visual Pinball folder.");
+
+            string custom = Path.Combine(sandbox, "ShellCustomServer");
+            Directory.CreateDirectory(custom);
+            File.WriteAllText(Path.Combine(custom, "B2SBackglassServerEXE.exe"), "CUSTOM-EXE");
+            if (ServerLocator.FindRuntimeFolder(vpx, custom) != custom)
+                throw new Exception("The Server locator ignored an explicitly selected Server folder.");
         }
 
         private static int RunServerOnly(string[] args)
@@ -2340,9 +2536,10 @@ namespace B2SPro.Setup
             foreach (string required in new[] { "B2SBackglassServer.dll", "B2SBackglassServerEXE.exe", "B2SBackglassServerRegisterApp.exe", "B2SInit.cmd", "B2SUpdateChecker.exe", "ScreenResTemplate.txt" })
                 if (!File.Exists(Path.Combine(freshServer, required))) throw new Exception("The fresh Server package did not install: " + required);
             AssertPackageReceipt(freshServer, args[1], "Fresh Server install");
+            AssertShellIntegration(sandbox);
 
             Directory.Delete(sandbox, true);
-            Console.WriteLine("SELF-TEST PASSED: an existing Server updates only the approved Server files, restores missing package files including nested files, and preserves existing unapproved files, ScreenRes and Plugins; a missing Server receives the complete package; live registration skipped");
+            Console.WriteLine("SELF-TEST PASSED: an existing Server updates only the approved Server files, restores missing package files including nested files, and preserves existing unapproved files, ScreenRes and Plugins; a missing Server receives the complete package; backglass double-click and Designer menu commands target the correct programs; live registration and shell integration skipped");
             return 0;
         }
 
@@ -2423,9 +2620,10 @@ namespace B2SPro.Setup
             if (File.ReadAllText(Path.Combine(separateServer, "B2SBackglassServer.dll")) != "KEEP-SEPARATE-SERVER")
                 throw new Exception("The fresh Designer setup changed a separate Server installation.");
             if (Directory.Exists(Path.Combine(freshVpx, "B2SServer"))) throw new Exception("The Designer setup created a B2SServer folder.");
+            AssertShellIntegration(sandbox);
 
             Directory.Delete(sandbox, true);
-            Console.WriteLine("SELF-TEST PASSED: the Designer setup installs only Designer content; existing installs replace the approved Designer and current update checker; fresh installs receive the complete Designer package; Server files and folders remain untouched");
+            Console.WriteLine("SELF-TEST PASSED: the Designer setup installs only Designer content; existing installs replace the approved Designer and current update checker; fresh installs receive the complete Designer package; Server files and folders remain untouched; backglass double-click and Designer menu commands target the correct programs; live registration and shell integration skipped");
             return 0;
         }
 
@@ -2681,7 +2879,7 @@ namespace B2SPro.Setup
                     throw new Exception("Restore left the new package receipt behind.");
 
                 Directory.Delete(sandbox, true);
-                Console.WriteLine("SELF-TEST PASSED: Designer and Server packages install independently; fresh components receive complete packages; an existing Designer replaces only release-approved files; an existing Server replaces only approved Server files; neither setup touches the other component or unrelated locations; recovery restores only files covered by the install; live registration skipped");
+                Console.WriteLine("SELF-TEST PASSED: Designer and Server packages install independently; fresh components receive complete packages; an existing Designer replaces only release-approved files; an existing Server replaces only approved Server files; neither setup touches the other component or unrelated locations; recovery restores only files covered by the install; live registration and shell integration skipped");
                 return 0;
             }
             catch (Exception ex)

@@ -2,6 +2,21 @@
 
 All notable B2S Pro changes are documented here. Release packages and checksums are published with each corresponding GitHub release.
 
+## Unreleased — B2S Pro Setup menu commands
+
+### Added
+
+- The Designer setup now registers the backglass file menu commands it always described. Double-clicking a `.B2SPro` or `.directB2S` file runs the installed backglass program `B2SBackglassServerEXE.exe` with that file, in the same PureEXE start mode VPX uses.
+- Right-clicking either format offers **Edit with B2S Pro Designer**, which starts `B2SPro.exe` with the selected file. The Designer is also listed in **Open with** for both formats.
+- The Server folder that supplies the double-click target is located in `B2SServer`, then the legacy `Tables` location, then the Visual Pinball folder itself. When no Server is installed, setup reports the missing Server and keeps the installed files; running `B2SServerSetup.exe` and rerunning the Designer setup completes the registration.
+- The `.B2SPro` and `.directB2S` icons are refreshed by both setups from the installed Server icon resources.
+
+### Compatibility
+
+- The Server setup still never inspects, installs, or changes the Designer, and the Designer setup still never creates, changes, or registers the Server.
+- The sandbox self-test passes `allowShellIntegration = false`, so development tests never write registration, file associations, icons, shortcuts, or menu commands on the tested machine.
+- No backglass file, setting, ScreenRes file, plugin, table, or Server payload behavior changes.
+
 ## Server 3.0.17 (Designer 2.4.0 unchanged) — 2026-11-29
 
 **Critical Fix — The Next Table No Longer Opens the Previous Table's Backglass**
