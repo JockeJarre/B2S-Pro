@@ -14,6 +14,7 @@ Public Class formTextSettingsEditor
     Private ReadOnly originalFontSize As Single
     Private ReadOnly originalFontStyle As FontStyle
     Private ReadOnly originalAlignment As Illumination.eTextAlignment
+    Private ReadOnly originalVertical As Boolean
     Private ReadOnly originalDodgeColor As Color
     Private ReadOnly originalGlowIntensity As Integer
     Private ReadOnly originalLightTemperature As Integer
@@ -26,6 +27,7 @@ Public Class formTextSettingsEditor
     Private ReadOnly alignLeft As RadioButton
     Private ReadOnly alignCenter As RadioButton
     Private ReadOnly alignRight As RadioButton
+    Private ReadOnly verticalText As CheckBox
     Private ReadOnly dodgeColor As ComboBox
     Private ReadOnly brightness As TrackBar
     Private ReadOnly temperature As TrackBar
@@ -62,6 +64,7 @@ Public Class formTextSettingsEditor
         originalFontSize = bulb.FontSize
         originalFontStyle = bulb.FontStyle
         originalAlignment = bulb.TextAlignment
+        originalVertical = bulb.TextVertical
         originalDodgeColor = bulb.DodgeColor
         originalGlowIntensity = bulb.GlowIntensity
         originalLightTemperature = bulb.LightTemperature
@@ -105,6 +108,11 @@ Public Class formTextSettingsEditor
             .Text = bulb.Text, .BackColor = Color.FromArgb(38, 40, 43), .ForeColor = Color.WhiteSmoke
         }
         settings.Controls.Add(textValue)
+        verticalText = New CheckBox With {
+            .Text = "Vertical (letters stacked)", .Left = 190, .Top = 31, .Width = 210, .Height = 22,
+            .Checked = bulb.TextVertical, .ForeColor = Color.WhiteSmoke, .Font = New Font("Tahoma", 9.0F)
+        }
+        settings.Controls.Add(verticalText)
 
         fontButton = New Button With {.Text = FontCaption(), .Left = 18, .Top = 139, .Width = 382, .Height = 31, .FlatStyle = FlatStyle.Flat}
         StyleDarkButton(fontButton)
@@ -204,12 +212,12 @@ Public Class formTextSettingsEditor
 
         previewTimer = New Timer With {.Interval = 90}
         AddHandler previewTimer.Tick, AddressOf PreviewTimer_Tick
-        AddHandler textValue.KeyPress, AddressOf TextValue_KeyPress
         AddHandler textValue.TextChanged, AddressOf TextControlChanged
         AddHandler fontButton.Click, AddressOf ChooseFont_Click
         AddHandler alignLeft.CheckedChanged, AddressOf AlignmentChanged
         AddHandler alignCenter.CheckedChanged, AddressOf AlignmentChanged
         AddHandler alignRight.CheckedChanged, AddressOf AlignmentChanged
+        AddHandler verticalText.CheckedChanged, AddressOf VerticalChanged
         AddHandler dodgeColor.SelectedIndexChanged, AddressOf TextControlChanged
         AddHandler brightness.ValueChanged, AddressOf TextControlChanged
         AddHandler temperature.ValueChanged, AddressOf TextControlChanged
@@ -326,10 +334,12 @@ Public Class formTextSettingsEditor
         MarkChanged()
     End Sub
 
-    Private Sub TextValue_KeyPress(ByVal sender As Object, ByVal e As KeyPressEventArgs)
-        If Not Char.IsLetter(e.KeyChar) Then Return
-        Dim lowerCase As Boolean = (Control.ModifierKeys And Keys.Shift) = Keys.Shift OrElse Control.IsKeyLocked(Keys.CapsLock)
-        e.KeyChar = If(lowerCase, Char.ToLower(e.KeyChar), Char.ToUpper(e.KeyChar))
+    Private Sub VerticalChanged(ByVal sender As Object, ByVal e As EventArgs)
+        If initializing Then Return
+        For Each item As Illumination.BulbInfo In selectedBulbs
+            item.TextVertical = verticalText.Checked
+        Next
+        MarkChanged()
     End Sub
 
     Private Sub TextControlChanged(ByVal sender As Object, ByVal e As EventArgs)
@@ -531,6 +541,7 @@ Public Class formTextSettingsEditor
             bulb.FontSize = originalFontSize
             bulb.FontStyle = originalFontStyle
             bulb.TextAlignment = originalAlignment
+            bulb.TextVertical = originalVertical
             bulb.DodgeColor = originalDodgeColor
             bulb.GlowIntensity = originalGlowIntensity
             bulb.LightTemperature = originalLightTemperature
@@ -558,6 +569,7 @@ Public Class formTextSettingsEditor
         target.FontSize = source.FontSize
         target.FontStyle = source.FontStyle
         target.TextAlignment = source.TextAlignment
+        target.TextVertical = source.TextVertical
         target.DodgeColor = source.DodgeColor
         target.GlowIntensity = source.GlowIntensity
         target.LightTemperature = source.LightTemperature

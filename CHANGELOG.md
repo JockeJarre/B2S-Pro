@@ -2,6 +2,306 @@
 
 All notable B2S Pro changes are documented here. Release packages and checksums are published with each corresponding GitHub release.
 
+## Server 3.0.17 (Designer 2.4.0 unchanged) — 2026-11-29
+
+**Critical Fix — The Next Table No Longer Opens the Previous Table's Backglass**
+
+### Important
+
+- Update the Server; the Designer stays at 2.4.0.
+- Fixed: after leaving a table and starting another one in the same VPX window, the old table's backglass came up again until VPX was closed.
+- This happened with B2S Pro and legacy .directb2s backglasses alike.
+
+### What was wrong
+
+- The part of the Server that runs inside VPX remembers the name of the table it is showing. When a table closed, that name was kept.
+- When the next table started, the Server only looked up the new name if nothing was remembered. So it opened the backglass program with the previous table's name, and the previous backglass loaded.
+- The newer VPX `controller.vbs` hides the problem because it hands the Server each table's name. Setups with an older `controller.vbs` (from 2025 or before, without the `Controller.TableName` line) always showed it, and an installer that puts an older `controller.vbs` back brings it back.
+
+### How it was fixed
+
+- When a table closes and its backglass program is shut down, the Server now forgets that table's name, as it already did when the backglass runs inside VPX. The next table reads its own name from the VPX window.
+- Tested on a cabinet that showed the problem, with both the old and the new `controller.vbs`: every table switch in one VPX session opened the right backglass.
+
+### Compatibility
+
+- Nothing else changes: backglass files, settings, ScreenRes files, Server registration and table scripts are untouched. Updating `controller.vbs` is not required.
+- The Designer 2.4.0 packages and setup are unchanged.
+- The B2S Pro VPX plugin is released separately.
+
+## Designer 2.4.0 (Server 3.0.16 unchanged) — 2026-11-28
+
+**Feature Update — Turning Discs, Two Launchers, Digits-Only Reels, and a Smaller Illustrated Guide**
+
+### Important
+
+- Update the Designer; the Server is already 3.0.16.
+- New turning discs and pointers, a second launcher on one physics ball, and digits-only reels.
+- Fixed: opening a backglass file no longer swaps its image reels for the first reel set in your library.
+
+### Designer
+
+- Pivot Animation: a POSITIONS (TURNING DISC) section turns a pivot to numbered positions, one trigger ID per position (ROM solenoid, ROM lamp, B2S ID or switch), with Shown as drawn, Turn direction, Swing between the two end angles (arc) and Preview Next Position.
+- Physics editor: Enable second launcher (same ball), with its own trigger, angle, strength, random values and capture radius; LAUNCH 2 is placed and aimed on the picture.
+- Reel Lighting & 3D: DIGITS ONLY box. Only the numbers, no reel makes the white of the digit pictures see-through and turns the 3D look off for that score; Colour... and Original set the number colour.
+- Text Box: Vertical (letters stacked) for upright letters one under another.
+- Digit sheet import: every found digit gets a number picker, digits too wide for the reader are kept as boxes, and a box can be dragged around any digit the reader missed.
+- Fixed: opening a backglass file compared reel pictures of different sizes as equal and swapped the file's image reel sets for library set 1.
+- The Physics Boundary Editor draws the ball and pictures in the Layers order.
+- B2S Pro Illustrated Guide: updated lessons and five new ones (digits only, turning discs, Path Animation, path switches and magnet, pop-up targets), new pictures from the current Designer, and about 7 MB instead of 72 MB.
+
+### Compatibility
+
+- Legacy .directb2s backglasses run unchanged.
+- The new settings are written only when used, so existing B2S Pro files are unchanged until you use them and export again with Step 1 – Create B2SPro File.
+- Backglasses that use the new settings need Server 3.0.16.
+- The Server 3.0.16 packages and setup are unchanged.
+- ScreenRes files, Server registration, table settings, projects and backglasses are preserved.
+- The B2S Pro VPX plugin is released separately.
+
+## Server 3.0.16 (Designer 2.3.0 unchanged) — 2026-11-28
+
+**Feature Update — Turning Discs, Two Launchers, and Digits-Only Reels in the Server**
+
+### Important
+
+- Update the Server; the Designer stays at 2.3.0.
+- The Server now runs turning discs and pointers, a second launcher on one physics ball, and digits-only reels.
+- These settings are made in the next B2S Pro Designer update.
+
+### Server
+
+- Pivot Animation positions: a pivot turns to numbered positions, one trigger ID per position (ROM solenoid, ROM lamp, B2S ID or switch), either all the way around or stepping between two end angles without wrapping.
+- Second launcher on a physics ball: the ball is shot back and forth between two launchers, each firing on its own trigger while it holds the ball.
+- Digits only reels: a score shows only its numbers over the artwork, with the white of the digit pictures see-through and an optional number colour; the artwork behind the score is drawn inside its window.
+- Dynamic lights light the whole shape of a turned pivot, not only its unturned box.
+
+### Compatibility
+
+- Legacy .directb2s backglasses run unchanged.
+- Existing B2S Pro files run as before, except that dynamic lights now cover a turned pivot fully. The new settings only exist in files made with the next Designer update.
+- The Designer 2.3.0 packages and setup are unchanged.
+- ScreenRes files, Server registration, table settings, projects and backglasses are preserved.
+- The B2S Pro VPX plugin is released separately.
+
+## Designer 2.3.0 / Server 3.0.15 — 2026-11-25
+
+**Feature Update — Path Animation, Pop-Up Targets, Reel Glass on Every Reel Style**
+
+### Important
+
+- Update the Designer and the Server together.
+- New Path Animation tool and pop-up / drop targets.
+- Reel glass settings now work on every reel style.
+
+### Designer
+
+- Path Animation (Edit Path Animation... in Layers): draw an open or closed, straight or smooth path and a snippet follows it. Drives: motor (moves while a trigger is on), one stop each time a trigger turns on, one B2S ID per stop, or the stop number from a B2S ID value, with an optional send-back-to-start trigger, speed, and turning with the path. Switches placed on the path pulse table switches when the front of the image passes them.
+- Snippet magnet: a path snippet can pick up another snippet or a physics ball by touch, carry it, and let it go on a trigger or at the end of the path, optionally returning to the start.
+- Pop up / drop: a Path Animation drive for drop targets and pop-up cards. Trigger on moves the snippet to the end of its path, off brings it back, with a speed back to the start (0 = jump) and an optional small bounce.
+- Reel Lighting & 3D: every slider works on every reel style; new Behind glass reel style with reel glass settings (reflection, angle, shadow, set back, softness, brightness, warmth, drum curve, number size); the window can be resized.
+- Text boxes: bend and perspective handles on the canvas; turned text now turns on the canvas; new text shows in Layers right away.
+- Dynamic lights: lit copies no longer show through image snippets in front of them; the light window's target list is longer.
+- The mouse wheel no longer changes number boxes, sliders or drop-down lists in any window; it scrolls the window instead.
+- Step 2 test uses `<table name>.res` from the VP tables folder, like VPX; without one, ScreenRes.txt is used as before.
+
+### Server
+
+- Runs Path Animation, track switches, the snippet magnet and Pop up / drop exactly as the Designer previews them.
+- Draws every reel glass setting on every reel style, including the new Behind glass style.
+- Dynamic lights follow the snippet layer order and are much faster on moving snippets.
+- Smoother full-resolution snippets.
+
+### Compatibility
+
+- Legacy .directb2s backglasses run unchanged.
+- The new settings are written only when used, so existing B2S Pro files are unchanged until you use them and export again with Step 1 – Create DirectB2S File.
+- In existing B2S Pro files, dynamic lights now hide behind image snippets that are in front of the lit snippet.
+- ScreenRes files, Server registration, table settings, projects and backglasses are preserved.
+- The B2S Pro VPX plugin is released separately.
+
+## Designer 2.2.0 / Server 3.0.14 — 2026-11-18
+
+**Feature Update — Pivot Strikes, Counterweights, and DMD Positions from the VPX Plugin**
+
+### Important
+
+- Update the Designer and the Server together.
+- New pivot strikes, kicks and counterweights.
+- DMD positions saved by the VPX B2S plugin now carry over into B2S Pro files.
+
+### Designer
+
+- Pivot Animation: Strike a physics pivot, with target, strength 1-300%, Contact on (the hit follows the shapes touching) or off (a kick at the fastest point of the swing), spin direction, and Test Strike.
+- Counterweight for physics pivots: weight strength, Place Counterweight on the image, and Test Spin; the pivot swings back until the weight hangs straight down.
+- Reverse trigger: a pivot can rest while its solenoid, lamp, B2S ID or switch trigger is ON and move while it is OFF.
+- DMD positions saved into a .directb2s by the VPX B2S plugin (the Displays section) are kept when the file is imported, saved in the project, and written unchanged into the B2S Pro file by Step 1 – Create DirectB2S File.
+
+### Server
+
+- Runs pivot strikes, kicks, counterweights and reverse triggers exactly as the Designer previews them.
+
+### Compatibility
+
+- Legacy .directb2s backglasses run unchanged.
+- The new pivot settings and the DMD positions are written only when used, so existing B2S Pro files are unchanged until you use them and export again with Step 1 – Create DirectB2S File.
+- ScreenRes files, Server registration, table settings, projects and backglasses are preserved.
+- The B2S Pro VPX plugin is released separately.
+
+## Designer 2.1.0 / Server 3.0.13 — 2026-11-17
+
+**Feature Update — Realistic 3D Reels, Reel Dividers, and Quieter Update Checks**
+
+### Important
+
+- Update the Designer and the Server together.
+- 3D reels in existing B2S Pro backglasses now match the Designer: full 3D depth at every screen size, and shading and glass across the gaps between the numbers.
+- The update checker no longer asks every day once you are up to date.
+
+### Designer
+
+- Reel Lighting & 3D: new Realistic reel style (a curved drum showing the next and previous numbers, with a window shadow), Drum curve up to 300, and a Glass look choice.
+- Reel dividers: a black line between the numbers, with adjustable width, so each number reads as its own reel.
+- Reel roll time slider to slow the reels down a little.
+- Test spin shows the selected score rolling the way VPX will.
+- 3D reel effects scale with the backglass, so they look the same at any screen size.
+
+### Server
+
+- 3D reels keep their full depth at every backglass size (Server 3.0.12 drew them flatter on smaller screens).
+- The 3D shading and glass now cover the gaps between reels, matching the Designer.
+- Realistic reels roll smoothly; reel dividers and the new glass looks are drawn exactly as in the Designer.
+
+### Setup
+
+- Setup records the installed package, so the update checker stops asking once the current version is installed.
+
+### Compatibility
+
+- Legacy .directb2s backglasses run unchanged.
+- The Realistic style, dividers, glass looks and roll speed appear only after you turn them on and export again with Step 1 – Create DirectB2S File.
+- ScreenRes files, Server registration, table settings, projects and backglasses are preserved.
+- The B2S Pro VPX plugin is released separately.
+
+## Designer 2.0.0 / Server 3.0.12 — 2026-11-15
+
+**Major Update — New Layer System, DMD Layering, and Smoother Rotation**
+
+### Important
+
+- Update the Designer and the Server together; 2.0.0 backglasses need Server 3.0.12.
+- Re-download B2S Pro backglasses made with Designer 1.0.x. Older .B2SPro exports still load, but as legacy backglasses.
+- Items that used the old Behind Canvas option must be moved below the Canvas row in the Layers list.
+
+### Designer
+
+- New layer system: one Layers list with a Canvas row. Anything below the Canvas row sits behind the artwork; layer order replaces the old Z-order controls.
+- The DMD has its own canvas position, so DMD edits no longer move backglass items. DMD lights can start lit.
+- Projects save as .b2s, with crash-recovery copies in the project's AutoRecovery folder. Step 1 – Create DirectB2S File writes the .B2SPro.
+- Exported .B2SPro files carry the edit data for every object, so anyone who receives one can open and edit it.
+- Rotated lights render cleanly, EM reels keep their digit proportions, and imported flashers get the standard defaults.
+- Fixes for dropping layers under the Canvas, snippet scaling, and the pivot preview. The mini grill option is hidden; grill height is kept.
+
+### Server
+
+- Smoother spinning artwork: rotating wheels with dynamic lights draw in about half the time.
+- Score reels, LED displays and Dream7 displays can be rotated and given perspective, and DMD scores follow the layer order.
+- DMD items can sit behind the DMD picture, and DMD startup lights are supported.
+- Fixes a crash with reverse-play animations, plus several freeze and repaint fixes.
+
+### Compatibility
+
+- Legacy .directb2s backglasses run on the original B2S Server code paths for animation loops, score display repaint, background scaling, reels and grill snippets.
+- Crash-recovery files from Designer 1.0.10 are not offered after the upgrade.
+- ScreenRes files, Server registration, table settings, projects and backglasses are preserved.
+- The local B2S Pro VPX plugin is not included in this release.
+
+## Designer 1.0.10 / Server 3.0.11 — 2026-11-08
+
+**Feature Update — Physics Interaction, Sound Sensors, and Designer Workflow**
+
+### Designer
+
+- Add pivot-physics authoring with solid nonzero-alpha artwork outlines, stable ball separation, and impact-driven rotation while preserving legacy animation formats.
+- Add invisible, non-colliding physics sound-sensor zones with an embedded WAV and saved volume control. The ball keeps its motion and the sound re-arms after it leaves the zone.
+- Allow one Dynamic Front light to target multiple selected snippets while retaining the established legacy single-target fallback.
+- Allow compatible multi-selections of lights, flashers, and snippets to open together for shared property editing.
+- Add a resizable Snippet Settings window with a full-backglass Fit/100%/zoom/pan preview. Pending brightness and behind-canvas changes remain inside the preview until **Save & Close**.
+- Keep moving physics balls out of baked light artwork, preserve their intended round visual size after export, and retain the larger Accurate Light Preview cache that removes repeated full-light redraw pauses.
+- Center newly added reel and LED frames in the visible canvas at the current zoom and scroll position.
+- Ignore invisible leading and trailing filename whitespace during ID Tester matching without changing the saved filenames.
+
+### Server
+
+- Run the matching pivot collision, sound-sensor, saved-volume, and multiple-light-target data emitted by the Designer.
+- Repaint both the previous and current bounds of moving physics balls, eliminating scale-dependent trails confirmed on the development computer and cabinet.
+- Preserve the authored round-ball visual area when backglass X and Y scales differ.
+- Remove the misleading x64/x86 suffix from the Server Settings version label; the installed Server continues to support its existing 32-bit and 64-bit registrations.
+
+### Installer and updater
+
+- Keep Designer and Server updates isolated: `B2SProSetup.exe` changes only the Designer installation, and `B2SServerSetup.exe` changes only the Server installation.
+- On an existing installation, replace only the approved current runtime files and the current `B2SUpdateChecker.exe`; preserve the existing Server registration, settings, plugins, projects, tables, and backglasses.
+- Install the complete applicable payload on a fresh installation and register only a fresh Server installation.
+- Show a compact classified update summary, retain the detailed release notes link, and support same-version refreshed packages through the verified package digest.
+
+### Compatibility
+
+- Existing legacy backglasses, legacy snippet animation formats, ScreenRes files, table settings, and plugin folders remain unchanged unless their established runtime path is used normally.
+
+## Designer 1.0.9 / Server 3.0.10 — 2026-10-30
+
+**Feature Update — Separate Light Layers and Stability Fixes**
+
+### Designer
+
+- Add a separate light-only overlay layer option that preserves the authored light shape, including black areas, without baking backglass artwork into the light image.
+- Allow all selected blinker lights to be edited together through the existing multi-selection workflow.
+- Prevent the Step 2 VPM information timer from restoring an invalid ListView item after the list changes, eliminating the confirmed `ListView.set_TopItem` crash.
+
+### Server
+
+- Load and render separate light-only overlay layers at their authored Z order without changing existing light or legacy backglass behavior.
+- Correct Dynamic Front Lighting with **Show light through mask** so the stationary light base is drawn beneath the linked moving snippet and the snippet remains opaque.
+
+### Compatibility
+
+- Existing backglasses keep the separate-layer option disabled unless it was explicitly saved. Legacy backglass and animation paths remain unchanged.
+
+## Designer 1.0.8 / Server 3.0.9 — 2026-10-27
+
+**Feature Update — Dynamic Lighting and Infinity Controls**
+
+### October 28 maintenance refresh — versions unchanged
+
+- Designer: export Dynamic Front Lighting as a clean alpha-only field so stationary canvas details are not stamped into moving artwork, and save the optional linked snippet target through project and DirectB2S/B2SPro export paths.
+- Server: apply Dynamic Front Lighting only to its linked snippet when a target is saved, preserve the moving artwork's opaque surface and colors, and retain the established all-eligible-snippets behavior when no target is saved.
+- Server: rotate new one-image wheels continuously from their single persistent image instead of generating duplicate rotated frames or full-size temporary images.
+- Server: render native-wheel Dynamic Front Lighting from only the affected overlap and reuse its pixel work buffers, removing the measured full-memory cleanup stalls while keeping the rendered lighting pixel-for-pixel unchanged.
+- Preserve untouched legacy rotation and non-native moving/static Dynamic Front Lighting paths.
+
+### October 27 package correction — versions unchanged
+
+- Store identical OCR, help, ID Tester, and Infinity artwork once in the Designer runtime ZIP instead of duplicating them in both x64 and x86 folders.
+- Update the complete setup to install the shared payload plus the selected Designer architecture. The current setup continues to accept the earlier self-contained package layout.
+- Keep Server runtime code, package layout, and server-only installation behavior unchanged.
+
+### Designer
+
+- Add Dynamic Front Lighting for moving snippets, including optional masked light visibility and accurate Designer preview/export support.
+- Add the Infinity Lights generator with photorealistic bulbs, masks, adjustable lighting controls, reusable animation frames, effect playlists, clockwise, counterclockwise, pulse, inward, outward, bounce, and strobe effects.
+- Add normal B2S command, ROM lamp, ROM solenoid, ROM switch, inverted, mixed, and always-running triggers to generated Infinity animations. Preserve trigger settings when reopening and editing an Infinity group.
+
+### Server
+
+- Render Dynamic Front Lighting against moving snippets while preserving normal legacy backglass lighting and animation paths.
+- Read and run the generated Infinity frames as ordinary B2S animations, using the existing trigger and stop systems.
+
+### Updater
+
+- Show the update classification, release title, installed and available versions, and component-specific release notes before downloading an update.
+- Preserve the fixed-name setup download path used by existing supported update checkers.
+
 ## Designer 1.0.7 / Server 3.0.8 — 2026-10-22
 
 - Add a setup option to disable automatic update notifications for both Designer and Server. Manual **Check for Updates** remains available, and rerunning setup with the option cleared re-enables automatic notifications.

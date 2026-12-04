@@ -6,6 +6,10 @@
 
         Public ReelType As String = String.Empty
         Public KeepDigitAspect As Boolean = False
+        ' Zero preserves the original proportional-fit behavior. A positive
+        ' value is the rendered width of one digit; its height follows the
+        ' score box so top/bottom resizing stretches only vertically.
+        Public ReelDigitWidth As Integer = 0
         Public ReelColor As Color = Nothing
         Public Digits As Integer = 0
         Public Spacing As Integer = 0
@@ -25,7 +29,10 @@
         ' Shared visual layer used by reels/LEDs, snippets and lights.
         ' Higher values are painted in front of lower values.
         Public ZOrder As Integer = 1000000
-        Public BehindCanvas As Boolean = False
+        ' Exact front-to-back position in the unified visual deck.  This is
+        ' independent of the editable Z value so dragging a layer never has to
+        ' rewrite the user's authored Z number.
+        Public LayerOrder As Integer = -1
         Public B2SStartDigit As Integer = 0
         Public B2SScoreType As eB2SScoreType = eB2SScoreType.NotUsed
         Public B2SPlayerNo As eB2SPlayerNo = eB2SPlayerNo.NotUsed
@@ -43,10 +50,27 @@
         Public Reel3DTemperature As Integer = 4000
         Public Reel3DDepth As Integer = 100
         Public Reel3DGlass As Integer = 55
+        ' Reel style: 0 Classic (the original 3D look), 1 Realistic (drum,
+        ' neighbouring numbers, window shadow), 2 Behind glass (ReelGlass
+        ' settings). Files without it are Classic.
+        Public Reel3DStyle As Integer = 0
+        Public Reel3DCurve As Integer = 100
+        Public Reel3DShadow As Integer = 100
+        ' Glass: 0 the original reflection lines, 1 soft wide, 2 soft streaks.
+        Public Reel3DGlassStyle As Integer = 0
+        ' Reel dividers: a black line between the digits (width in design pixels).
+        ' Off is the previous look; files without it are unchanged.
+        Public Reel3DDividers As Boolean = False
+        Public Reel3DDividerWidth As Integer = ReelDivider.DefaultWidth
+        ' Reel glass sliders (the Reel Glass Lab), used by every reel style.
+        ' Neutral changes nothing; Behind glass files without them use the lab defaults.
+        Public BehindGlass As ReelBehindGlass.Settings = ReelBehindGlass.Settings.Neutral()
+        ' B2S Pro "Digits only": no reel paper or 3D drum, only the numbers over
+        ' the artwork (ReelDigitsOnly). Off is the previous look; files without it are unchanged.
+        Public DigitsOnly As Boolean = False
+        ' Digits only number colour (ReelDigitsColor). Color.Empty = the picture's own ink.
+        Public DigitsColor As Color = Color.Empty
 
-        Public SingleReelSize As SizeF = Nothing
-        Public IsSingleReelSizeDirty As Boolean = True
-        Public SingleReelFactor As Double = 1
 
         Public PerfectScaleWidthFix As Boolean = False
 
@@ -56,6 +80,7 @@
             Size = source.Size
             ReelType = source.ReelType
             KeepDigitAspect = source.KeepDigitAspect
+            ReelDigitWidth = source.ReelDigitWidth
             ReelColor = source.ReelColor
             Digits = source.Digits
             Spacing = source.Spacing
@@ -65,7 +90,6 @@
             PerspectiveDepth = source.PerspectiveDepth
             PerspectiveLeftScale = source.PerspectiveLeftScale
             PerspectiveRightScale = source.PerspectiveRightScale
-            BehindCanvas = source.BehindCanvas
 
             B2SScoreType = source.B2SScoreType
 
@@ -81,9 +105,6 @@
             ' ID, player/start-digit routing, location, parent and Z layer are
             ' assigned by the normal Add Reel path. Render dimensions are
             ' derived for the new frame instead of sharing the source cache.
-            SingleReelSize = Nothing
-            IsSingleReelSizeDirty = True
-            SingleReelFactor = 1
         End Sub
 
         Public Sub CopyReel3DSettingsFrom(ByVal source As ScoreInfo)
@@ -94,7 +115,23 @@
             Reel3DTemperature = source.Reel3DTemperature
             Reel3DDepth = source.Reel3DDepth
             Reel3DGlass = source.Reel3DGlass
+            Reel3DStyle = source.Reel3DStyle
+            Reel3DCurve = source.Reel3DCurve
+            Reel3DShadow = source.Reel3DShadow
+            Reel3DGlassStyle = source.Reel3DGlassStyle
+            Reel3DDividers = source.Reel3DDividers
+            Reel3DDividerWidth = source.Reel3DDividerWidth
+            BehindGlass = If(source.BehindGlass Is Nothing, ReelBehindGlass.Settings.Neutral(), source.BehindGlass.Clone())
+            DigitsOnly = source.DigitsOnly
+            DigitsColor = source.DigitsColor
         End Sub
+
+        ' The 3D look is not drawn on a Digits only reel (its settings are kept).
+        Public ReadOnly Property Reel3DShown As Boolean
+            Get
+                Return Reel3DEnabled AndAlso Not DigitsOnly
+            End Get
+        End Property
 
         ' property for internal use
 

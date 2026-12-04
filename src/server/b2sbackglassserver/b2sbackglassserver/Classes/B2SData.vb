@@ -9,7 +9,12 @@ Imports System.Threading
 
 Public Partial Class B2SData
 
-    Public Shared Property PhysicsSwitchPulseTestHandler As Action(Of Integer)
+
+    Public Shared Sub PlayPhysicsSound(ByVal soundName As String, Optional ByVal soundVolume As Single = 1.0F)
+        soundVolume = Math.Max(0.0F, Math.Min(2.0F, soundVolume))
+        If String.IsNullOrWhiteSpace(soundName) OrElse Not Sounds.ContainsKey(soundName) Then Return
+        My.Computer.Audio.Play(PhysicsSoundVolume.Apply(Sounds(soundName), soundVolume), AudioPlayMode.Background)
+    End Sub
 
     Public Shared Property SwitchPulsePipeName As String = String.Empty
     Public Shared Property PhysicsLauncherPipeName As String = String.Empty
@@ -26,6 +31,16 @@ Public Partial Class B2SData
 #If B2S = "DLL" Then
     Private Shared switchPipeThread As Thread
     Private Shared switchPipeStopping As Boolean
+    ' In EXE mode the DLL does not load the backglass, so it cannot know which
+    ' lamp/solenoid/B2S IDs are physics launchers. The EXE announces them once
+    ' after loading (message -6). Until then every ON event is forwarded; after
+    ' it, only the announced IDs are (none at all for legacy backglasses).
+    Private Shared ReadOnly forwardedLauncherKeys As New Generic.HashSet(Of Long)()
+    Private Shared launcherFilterReceived As Boolean = False
+
+    Private Shared Function LauncherKey(ByVal triggerType As Integer, ByVal triggerID As Integer) As Long
+        Return (CLng(triggerType) << 32) Or (CLng(triggerID) And &HFFFFFFFFL)
+    End Function
 
     Public Shared Sub StartPhysicsLauncherBridge(ByVal pipeName As String)
         ' The DLL sends launcher triggers; the EXE owns the receiving bridge.
@@ -36,6 +51,10 @@ Public Partial Class B2SData
         If String.IsNullOrWhiteSpace(pipeName) Then Return
         SwitchPulsePipeName = pipeName
         PhysicsLauncherPipeName = pipeName & "_Launcher"
+        SyncLock forwardedLauncherKeys
+            forwardedLauncherKeys.Clear()
+            launcherFilterReceived = False
+        End SyncLock
         switchPipeStopping = False
         switchPipeThread = New Thread(AddressOf ListenForSwitchPulses) With {.IsBackground = True, .Name = "B2S switch pulse bridge"}
         switchPipeThread.Start()
@@ -67,7 +86,21 @@ Public Partial Class B2SData
                     server.WaitForConnection()
                     Using reader As New BinaryReader(server)
                         Dim switchID As Integer = reader.ReadInt32()
-                        If Not switchPipeStopping Then
+                        If switchID = -6 Then
+                            ' launcher ID announcement: count, then (triggerType, triggerID) pairs
+                            Dim count As Integer = reader.ReadInt32()
+                            Dim keys As New Generic.List(Of Long)()
+                            For index As Integer = 1 To Math.Max(0, Math.Min(count, 4096))
+                                Dim triggerType As Integer = reader.ReadInt32()
+                                Dim triggerID As Integer = reader.ReadInt32()
+                                keys.Add(LauncherKey(triggerType, triggerID))
+                            Next
+                            SyncLock forwardedLauncherKeys
+                                forwardedLauncherKeys.Clear()
+                                forwardedLauncherKeys.UnionWith(keys)
+                                launcherFilterReceived = True
+                            End SyncLock
+                        ElseIf Not switchPipeStopping Then
                             If switchID = -5 Then
                                 TesterSwitchesEnabled = True
                             ElseIf switchID > 0 Then
@@ -83,12 +116,16 @@ Public Partial Class B2SData
     End Sub
 
     Public Shared Sub PulsePhysicsSwitch(ByVal switchID As Integer)
-        If PhysicsSwitchPulseTestHandler IsNot Nothing Then PhysicsSwitchPulseTestHandler.Invoke(switchID) : Return
         If switchID > 0 Then B2SAnimation.SetSwitch(switchID)
     End Sub
 
     Private Shared Sub SendPhysicsLauncherTrigger(ByVal triggerType As Integer, ByVal triggerID As Integer, ByVal value As Integer)
         If (value = 0 AndAlso triggerType <> -5) OrElse String.IsNullOrWhiteSpace(PhysicsLauncherPipeName) Then Return
+        If triggerType <> -5 Then
+            SyncLock forwardedLauncherKeys
+                If launcherFilterReceived AndAlso Not forwardedLauncherKeys.Contains(LauncherKey(triggerType, triggerID)) Then Return
+            End SyncLock
+        End If
         Try
             Using client As New NamedPipeClientStream(".", PhysicsLauncherPipeName, PipeDirection.Out)
                 client.Connect(100)
@@ -110,6 +147,9 @@ Public Partial Class B2SData
     Private Shared launcherPipeStopping As Boolean
     Private Shared ReadOnly testerSwitchQueue As New Generic.Queue(Of Generic.KeyValuePair(Of Integer, Boolean))()
     Private Shared testerSwitchAnnounced As Boolean = False
+    ' Launcher triggers arrive on the pipe thread; they are queued and fired on
+    ' the UI thread (B2STimer) where the physics timer also runs.
+    Private Shared ReadOnly physicsLauncherQueue As New Generic.Queue(Of Integer())()
 
     Public Shared Sub StartPhysicsLauncherBridge(ByVal pipeName As String)
         If String.IsNullOrWhiteSpace(pipeName) Then Return
@@ -134,7 +174,9 @@ Public Partial Class B2SData
                                     testerSwitchQueue.Enqueue(New Generic.KeyValuePair(Of Integer, Boolean)(triggerID, value <> 0))
                                 End SyncLock
                             Else
-                                FirePhysicsLaunchers(triggerType, triggerID, value)
+                                SyncLock physicsLauncherQueue
+                                    physicsLauncherQueue.Enqueue(New Integer() {triggerType, triggerID, value})
+                                End SyncLock
                             End If
                         End If
                     End Using
@@ -159,6 +201,43 @@ Public Partial Class B2SData
         End Try
     End Sub
 
+    Public Shared Sub FireQueuedPhysicsLaunchers()
+        Do
+            Dim item As Integer() = Nothing
+            SyncLock physicsLauncherQueue
+                If physicsLauncherQueue.Count = 0 Then Return
+                item = physicsLauncherQueue.Dequeue()
+            End SyncLock
+            FirePhysicsLaunchers(item(0), item(1), item(2))
+        Loop
+    End Sub
+
+    ' Tells the DLL which lamp/solenoid/B2S IDs are launchers, so it forwards only
+    ' those (an empty list for legacy backglasses, which have no launchers).
+    Public Shared Sub AnnouncePhysicsLaunchers()
+        If String.IsNullOrWhiteSpace(SwitchPulsePipeName) Then Return
+        Dim pairs As New Generic.List(Of Integer())()
+        For Each triggerType As Integer In New Integer() {1, 2, 3}
+            For Each triggerID As Integer In GetPhysicsLauncherIDs(triggerType)
+                pairs.Add(New Integer() {triggerType, triggerID})
+            Next
+        Next
+        Try
+            Using client As New NamedPipeClientStream(".", SwitchPulsePipeName, PipeDirection.Out)
+                client.Connect(100)
+                Using writer As New BinaryWriter(client)
+                    writer.Write(-6)
+                    writer.Write(pairs.Count)
+                    For Each pair As Integer() In pairs
+                        writer.Write(pair(0))
+                        writer.Write(pair(1))
+                    Next
+                End Using
+            End Using
+        Catch
+        End Try
+    End Sub
+
     Public Shared Function TryDequeueTesterSwitchState(ByRef switchID As Integer, ByRef state As Boolean) As Boolean
         SyncLock testerSwitchQueue
             If testerSwitchQueue.Count = 0 Then Return False
@@ -170,7 +249,6 @@ Public Partial Class B2SData
     End Function
 
     Public Shared Sub PulsePhysicsSwitch(ByVal switchID As Integer)
-        If PhysicsSwitchPulseTestHandler IsNot Nothing Then PhysicsSwitchPulseTestHandler.Invoke(switchID) : Return
         If switchID <= 0 OrElse String.IsNullOrWhiteSpace(SwitchPulsePipeName) Then Return
         Try
             Using client As New NamedPipeClientStream(".", SwitchPulsePipeName, PipeDirection.Out)
@@ -184,7 +262,6 @@ Public Partial Class B2SData
     End Sub
 #End If
 
-    Private Declare Function GetShortPathName Lib "kernel32" Alias "GetShortPathNameA" (ByVal LongName As String, ShortName As String, ByVal bufsize As Integer) As Long
     Public Enum eDMDType
         NotDefined = 0
         NoB2SDMD = 1
@@ -363,13 +440,23 @@ Public Partial Class B2SData
         Try
             Dim pivots As New Generic.HashSet(Of B2SPictureBox)()
             For Each state As PhysicsBallState In PhysicsBalls
-                If state.PhysicsPivot IsNot Nothing Then pivots.Add(state.PhysicsPivot)
+                For Each pivot As B2SPictureBox In state.PhysicsPivots
+                    pivots.Add(pivot)
+                Next
+            Next
+            For Each link As PivotStrikeLink In PivotStrikeLinks
+                pivots.Add(link.Driver)
+                Dim strikeTarget As B2SPictureBox = link.Target
+                If strikeTarget IsNot Nothing Then pivots.Add(strikeTarget)
             Next
             physicsPendingSeconds += elapsed
             Dim steps As Integer = CInt(Math.Floor((physicsPendingSeconds + 0.000000001R) / 0.001R))
             For index As Integer = 1 To steps
                 For Each pivot As B2SPictureBox In pivots
                     pivot.AdvancePhysicsPivot(0.001R)
+                Next
+                For Each link As PivotStrikeLink In PivotStrikeLinks
+                    link.Resolve(0.001R)
                 Next
                 For Each state As PhysicsBallState In PhysicsBalls
                     state.AdvanceServerStep()
@@ -396,11 +483,86 @@ Public Partial Class B2SData
     End Property
 
     Friend Shared Function IsPhysicsPivot(ByVal pivot As B2SPictureBox) As Boolean
-        Return PhysicsBalls.Any(Function(state) state.PhysicsPivot Is pivot)
+        Return PhysicsBalls.Any(Function(state) state.PhysicsPivots.Contains(pivot)) OrElse
+               PivotStrikeLinks.Any(Function(link) link.Driver Is pivot OrElse link.Target Is pivot)
     End Function
+
+    ' A triggered pivot whose silhouette strikes a named physics pivot. Its
+    ' motion runs in the same 1 ms physics step as the target so the strike
+    ' uses the exact angle change of every step.
+    Private NotInheritable Class PivotStrikeLink
+        Public Driver As B2SPictureBox
+        Public TargetName As String
+        Public Strength As Single
+        ' False: no-contact kick in Direction (1 clockwise, -1 counter-clockwise).
+        Public Contact As Boolean = True
+        Public Direction As Integer = 1
+        Public UpSign As Integer = 1
+        Private ReadOnly kick As New PivotKickState()
+        Private driverShape As PivotStrikeShape
+        Private targetShape As PivotStrikeShape
+        Private shapeTarget As B2SPictureBox
+
+        Public ReadOnly Property Target As B2SPictureBox
+            Get
+                Dim found As B2SPictureBox = FindPivotPicture(TargetName)
+                If found Is Nothing OrElse found Is Driver OrElse Not found.PivotPhysicsEnabled Then Return Nothing
+                Return found
+            End Get
+        End Property
+
+        Public Sub Resolve(ByVal elapsed As Double)
+            Dim strikeTarget As B2SPictureBox = Target
+            If strikeTarget Is Nothing OrElse elapsed <= 0.0R Then Return
+            If Not Contact Then
+                Dim kickDelta As Single = (Driver.RotationAngle - Driver.PhysicsPreviousAngle) Mod 360.0F
+                If kickDelta > 180.0F Then kickDelta -= 360.0F
+                If kickDelta < -180.0F Then kickDelta += 360.0F
+                Dim spin As Single = PivotKickAngularDelta(kick.Advance(kickDelta, elapsed, UpSign), Direction, Strength)
+                If spin <> 0.0F Then strikeTarget.ApplyPivotPhysicsAngularImpulse(spin)
+                Return
+            End If
+            If driverShape Is Nothing Then driverShape = ShapeOf(Driver)
+            If targetShape Is Nothing OrElse shapeTarget IsNot strikeTarget Then
+                targetShape = ShapeOf(strikeTarget)
+                shapeTarget = strikeTarget
+            End If
+            If driverShape Is Nothing OrElse targetShape Is Nothing Then Return
+            Dim driverDelta As Single = (Driver.RotationAngle - Driver.PhysicsPreviousAngle) Mod 360.0F
+            If driverDelta > 180.0F Then driverDelta -= 360.0F
+            If driverDelta < -180.0F Then driverDelta += 360.0F
+            Dim delta As Single = PivotStrikeAngularDelta(driverShape, Driver.RectangleF, Driver.RotationAngle, CSng(driverDelta / elapsed),
+                                                          targetShape, strikeTarget.RectangleF, strikeTarget.RotationAngle,
+                                                          strikeTarget.PhysicsAngularVelocity, Strength)
+            If delta <> 0.0F Then strikeTarget.ApplyPivotPhysicsAngularImpulse(delta)
+        End Sub
+
+        Private Shared Function ShapeOf(ByVal pivot As B2SPictureBox) As PivotStrikeShape
+            If pivot.PhysicsCollisionContour Is Nothing OrElse pivot.PhysicsCollisionMaskSize.IsEmpty Then Return Nothing
+            Dim shape As New PivotStrikeShape(pivot.PhysicsCollisionContour, pivot.PhysicsCollisionMaskSize.Width,
+                                              pivot.PhysicsCollisionMaskSize.Height, pivot.RotationPivotX, pivot.RotationPivotY)
+            Return If(shape.IsUsable, shape, Nothing)
+        End Function
+    End Class
+    Private Shared ReadOnly PivotStrikeLinks As New Generic.List(Of PivotStrikeLink)()
+
+    Public Shared Sub RegisterPivotStrike(ByVal driver As B2SPictureBox, ByVal targetName As String, ByVal strength As Single,
+                                          ByVal contact As Boolean, ByVal direction As Integer, ByVal upSign As Integer)
+        If driver Is Nothing OrElse String.IsNullOrWhiteSpace(targetName) Then Return
+        PivotStrikeLinks.Add(New PivotStrikeLink With {.Driver = driver, .TargetName = targetName.Trim(),
+                                                       .Strength = Math.Max(1.0F, Math.Min(300.0F, strength)),
+                                                       .Contact = contact, .Direction = If(direction < 0, -1, 1),
+                                                       .UpSign = If(upSign < 0, -1, 1)})
+        StartPhysicsClock()
+    End Sub
     Private Shared ReadOnly PhysicsLauncherLampIDs As New Generic.SortedList(Of Integer, Generic.List(Of PhysicsBallState))()
     Private Shared ReadOnly PhysicsLauncherSolenoidIDs As New Generic.SortedList(Of Integer, Generic.List(Of PhysicsBallState))()
     Private Shared ReadOnly PhysicsLauncherB2SIDs As New Generic.SortedList(Of Integer, Generic.List(Of PhysicsBallState))()
+
+    Public Shared Sub RegisterPivotPicture(ByVal pictureBox As B2SPictureBox)
+        If pictureBox Is Nothing OrElse String.IsNullOrWhiteSpace(pictureBox.GroupName) Then Return
+        PivotPicturesByName(pictureBox.GroupName.Trim()) = pictureBox
+    End Sub
 
     Public Shared Sub RegisterPivotTrigger(ByVal pictureBox As B2SPictureBox, ByVal triggerType As Integer, ByVal triggerID As Integer,
                                            ByVal downAngle As Single, ByVal upAngle As Single, ByVal duration As Integer,
@@ -411,7 +573,7 @@ Public Partial Class B2SData
         pictureBox.PivotMoveDuration = Math.Max(10, Math.Min(5000, duration))
         pictureBox.PivotAutomaticOscillation = automaticOscillation OrElse triggerType = 4
         pictureBox.RotationAngle = If(pictureBox.PivotAutomaticOscillation, 0.0F, downAngle)
-        If Not String.IsNullOrWhiteSpace(pictureBox.GroupName) Then PivotPicturesByName(pictureBox.GroupName.Trim()) = pictureBox
+        RegisterPivotPicture(pictureBox)
         If triggerType = 4 Then
             StartupPivotPictures.Add(pictureBox)
             Return
@@ -419,6 +581,34 @@ Public Partial Class B2SData
         Dim targets As Generic.SortedList(Of Integer, Generic.List(Of B2SPictureBox)) = If(triggerType = 5, PivotSwitchIDs, If(triggerType = 1, PivotSolenoidIDs, If(triggerType = 2, PivotLampIDs, PivotB2SIDs)))
         If Not targets.ContainsKey(triggerID) Then targets.Add(triggerID, New Generic.List(Of B2SPictureBox)())
         targets(triggerID).Add(pictureBox)
+    End Sub
+
+    ' Positions: IDs firstID .. firstID + count - 1 each turn the disc forward to
+    ' their own position. Uses the same trigger lists (and therefore the same
+    ' lamp/solenoid/B2S ID/switch delivery) as RegisterPivotTrigger.
+    Public Shared Sub RegisterPivotPositions(ByVal pictureBox As B2SPictureBox, ByVal triggerType As Integer, ByVal firstID As Integer,
+                                             ByVal count As Integer, ByVal drawnPosition As Integer, ByVal direction As Integer,
+                                             ByVal duration As Integer, Optional ByVal arc As Boolean = False,
+                                             Optional ByVal arcStart As Single = 0.0F, Optional ByVal arcEnd As Single = 0.0F)
+        If pictureBox Is Nothing OrElse firstID <= 0 OrElse count < 2 Then Return
+        pictureBox.PivotPositionArc = arc
+        pictureBox.PivotPositionArcStart = arcStart
+        pictureBox.PivotPositionArcEnd = arcEnd
+        If triggerType <> 1 AndAlso triggerType <> 2 AndAlso triggerType <> 3 AndAlso triggerType <> 5 Then Return
+        pictureBox.PivotRotation = True : pictureBox.NativeRotation = True
+        pictureBox.PivotMoveDuration = Math.Max(10, Math.Min(5000, duration))
+        pictureBox.PivotAutomaticOscillation = False
+        pictureBox.PivotTriggerReverse = False
+        pictureBox.PivotPositionCount = Math.Min(360, count)
+        pictureBox.PivotPositionFirstID = firstID
+        pictureBox.PivotPositionDirection = If(direction < 0, -1, 1)
+        pictureBox.InitializePivotPositions(drawnPosition)
+        RegisterPivotPicture(pictureBox)
+        Dim targets As Generic.SortedList(Of Integer, Generic.List(Of B2SPictureBox)) = If(triggerType = 5, PivotSwitchIDs, If(triggerType = 1, PivotSolenoidIDs, If(triggerType = 2, PivotLampIDs, PivotB2SIDs)))
+        For id As Integer = firstID To firstID + pictureBox.PivotPositionCount - 1
+            If Not targets.ContainsKey(id) Then targets.Add(id, New Generic.List(Of B2SPictureBox)())
+            targets(id).Add(pictureBox)
+        Next
     End Sub
 
     ' Compatibility overload preserves the original physics prototype API and
@@ -470,25 +660,29 @@ Public Partial Class B2SData
                                           ByVal switchZones As Generic.List(Of PhysicsSwitchZone),
                                           ByVal launcher As PhysicsLauncher,
                                           Optional ByVal boundarySegmentBounces As Generic.List(Of Generic.List(Of Single)) = Nothing,
-                                          Optional ByVal obstacleBounces As Generic.List(Of Single) = Nothing)
+                                          Optional ByVal obstacleBounces As Generic.List(Of Single) = Nothing,
+                                          Optional ByVal pivotTargetNames As Generic.List(Of String) = Nothing,
+                                          Optional ByVal secondLauncher As PhysicsLauncher = Nothing)
         If pictureBox Is Nothing OrElse bounds.IsEmpty Then Return
         Dim normalizedFlipperName As String = If(pictureBox.MotionPathGravityDrop, String.Empty, If(flipperName, String.Empty).Trim())
         ' Gravity-trough balls remain live physics objects wherever they settle.
         ' They are returned through the entry path directly from that position;
         ' no capture or hidden parking launcher participates in this mode.
         Dim runtimeLauncher As PhysicsLauncher = If(pictureBox.MotionPathGravityDrop, Nothing, launcher)
+        Dim runtimeSecondLauncher As PhysicsLauncher = If(runtimeLauncher Is Nothing, Nothing, secondLauncher)
         Dim state As New PhysicsBallState(pictureBox, normalizedFlipperName, bounds,
                                           Math.Max(0.0F, Math.Min(10000.0F, gravity)),
                                           Math.Max(0.0F, Math.Min(5.0F, flipperStrength)),
                                           Math.Max(0.0F, Math.Min(1.0F, boundaryBounce)), boundaryPaths, obstacles, switchZones, runtimeLauncher,
-                                          boundarySegmentBounces, obstacleBounces)
+                                          boundarySegmentBounces, obstacleBounces, pivotTargetNames, runtimeSecondLauncher)
         PhysicsBalls.Add(state)
         PhysicsBallStatesByPicture(pictureBox) = state
-        If runtimeLauncher IsNot Nothing AndAlso runtimeLauncher.TriggerID > 0 Then
-            Dim routes = If(runtimeLauncher.TriggerType = 2, PhysicsLauncherLampIDs, If(runtimeLauncher.TriggerType = 5, PhysicsLauncherSwitchIDs, If(runtimeLauncher.TriggerType = 3, PhysicsLauncherB2SIDs, PhysicsLauncherSolenoidIDs)))
-            If Not routes.ContainsKey(runtimeLauncher.TriggerID) Then routes.Add(runtimeLauncher.TriggerID, New Generic.List(Of PhysicsBallState)())
-            routes(runtimeLauncher.TriggerID).Add(state)
-        End If
+        For Each routed As PhysicsLauncher In {runtimeLauncher, runtimeSecondLauncher}
+            If routed Is Nothing OrElse routed.TriggerID <= 0 Then Continue For
+            Dim routes = If(routed.TriggerType = 2, PhysicsLauncherLampIDs, If(routed.TriggerType = 5, PhysicsLauncherSwitchIDs, If(routed.TriggerType = 3, PhysicsLauncherB2SIDs, PhysicsLauncherSolenoidIDs)))
+            If Not routes.ContainsKey(routed.TriggerID) Then routes.Add(routed.TriggerID, New Generic.List(Of PhysicsBallState)())
+            If Not routes(routed.TriggerID).Contains(state) Then routes(routed.TriggerID).Add(state)
+        Next
         If pictureBox.MotionPathGravityDrop Then
             state.DeactivateForMotionPath()
         Else
@@ -511,6 +705,19 @@ Public Partial Class B2SData
         End If
     End Sub
 
+    ' Path Animation magnet: a picked-up physics ball stops simulating while it
+    ' is carried (same hold the gravity-trough path uses). Non-physics snippets
+    ' are unaffected.
+    Public Shared Sub HoldPhysicsBall(ByVal pictureBox As B2SPictureBox)
+        DeactivateGravityDrop(pictureBox)
+    End Sub
+
+    ' Path Animation magnet: a dropped physics ball resumes simulating from
+    ' where it was let go, at rest; gravity takes it from there.
+    Public Shared Sub ReleasePhysicsBall(ByVal pictureBox As B2SPictureBox)
+        ActivateGravityDrop(pictureBox)
+    End Sub
+
     Public Shared Function FirePhysicsLaunchers(ByVal triggerType As Integer, ByVal triggerID As Integer, ByVal value As Integer) As Boolean
         If value = 0 Then Return False
         Dim routes = If(triggerType = 2, PhysicsLauncherLampIDs, If(triggerType = 5, PhysicsLauncherSwitchIDs, If(triggerType = 3, PhysicsLauncherB2SIDs, PhysicsLauncherSolenoidIDs)))
@@ -522,7 +729,7 @@ Public Partial Class B2SData
         End If
         For Each state As PhysicsBallState In routes(triggerID)
             SynchronizePhysics()
-            state.Launch()
+            state.Launch(triggerType, triggerID)
         Next
         Return True
     End Function
@@ -541,7 +748,11 @@ Public Partial Class B2SData
     Public Shared Function SetPivotTriggerState(ByVal targets As Generic.SortedList(Of Integer, Generic.List(Of B2SPictureBox)), ByVal id As Integer, ByVal value As Integer) As Boolean
         If Not targets.ContainsKey(id) Then Return False
         For Each pictureBox As B2SPictureBox In targets(id)
-            pictureBox.SetPivotTriggerState(value <> 0)
+            If pictureBox.PivotPositionCount >= 2 Then
+                pictureBox.SetPivotPositionTrigger(id, value <> 0)
+            Else
+                pictureBox.SetPivotTriggerState(value <> 0)
+            End If
         Next
         Return True
     End Function
@@ -1382,7 +1593,7 @@ Public Partial Class B2SData
             If IsSolenoidsInfoDirty Then
                 IsSolenoidsInfoDirty = False
                 ret = (IsBackglassRunning AndAlso
-                       (IsBackglassStartedAsEXE OrElse UseRomSolenoids OrElse UsedMotionPathSolenoidIDs.Count > 0 OrElse UsedMotionPathRemoveSolenoidIDs.Count > 0 OrElse UsedMotionPathStopSolenoidIDs.Count > 0 OrElse UsedMotionPathResumeSolenoidIDs.Count > 0 OrElse PivotSolenoidIDs.Count > 0 OrElse UseAnimationSolenoids OrElse TestMode OrElse B2SSettings.IsSolenoidsStateLogOn OrElse B2SStatistics.LogStatistics) AndAlso
+                       (IsBackglassStartedAsEXE OrElse UseRomSolenoids OrElse UsedMotionPathSolenoidIDs.Count > 0 OrElse UsedMotionPathRemoveSolenoidIDs.Count > 0 OrElse UsedMotionPathStopSolenoidIDs.Count > 0 OrElse UsedMotionPathResumeSolenoidIDs.Count > 0 OrElse PhysicsLauncherSolenoidIDs.Count > 0 OrElse PivotSolenoidIDs.Count > 0 OrElse UseAnimationSolenoids OrElse TestMode OrElse B2SSettings.IsSolenoidsStateLogOn OrElse B2SStatistics.LogStatistics) AndAlso
                        Not B2SSettings.AllOff AndAlso Not B2SSettings.SolenoidsOff)
             End If
             Return ret
@@ -1548,6 +1759,10 @@ Public Partial Class B2SData
 
     Public Shared Property UseZOrder() As Boolean = False
     Public Shared Property UseDMDZOrder() As Boolean = False
+    Public Shared Property UnifiedLayerDeck() As Boolean = False
+    Public Shared Property CanvasLayerPosition() As Integer = 0
+    ' Number of back-most DMD ranks drawn behind the DMD image (current-Designer files only).
+    Public Shared Property DMDCanvasLayerPosition() As Integer = 0
     Public Shared Property ZOrderImages() As ZOrderCollection = New ZOrderCollection()
     Public Shared Property ZOrderDMDImages() As ZOrderCollection = New ZOrderCollection()
 
@@ -1564,10 +1779,48 @@ Public Partial Class B2SData
     Public Shared Property led16Seg() As Generic.List(Of PointF()) = New Generic.List(Of PointF())
     Public Shared Property ledCoordMax() As Integer
 
+    ' ---- B2S Pro Path Animation (shared\PathAnimation.vb) ----
+    ' Snippets with PathAnim="1". Empty for every other backglass, so the
+    ' routing below does nothing for legacy and existing B2S Pro files.
+    Public Shared ReadOnly PathAnimPictures As New Generic.List(Of B2SPictureBox)()
+    Private Shared ReadOnly pathAnimTriggerStates As New Generic.Dictionary(Of Integer, Integer)()
+
+    ' IDs of one trigger type (1 solenoid, 2 lamp, 3 B2S ID, 4 switch) used by
+    ' any Path Animation, so the EXE polling reads them.
+    Public Shared Function PathAnimTriggerIDs(ByVal triggerType As Integer) As Generic.HashSet(Of Integer)
+        Dim ids As New Generic.HashSet(Of Integer)()
+        For Each picture As B2SPictureBox In PathAnimPictures
+            picture.CollectPathAnimTriggerIDs(triggerType, ids)
+        Next
+        Return ids
+    End Function
+
+    ' Every caller reports the current value of a trigger; edges are found here.
+    Public Shared Sub PathAnimTriggerChanged(ByVal triggerType As Integer, ByVal id As Integer, ByVal value As Integer)
+        If PathAnimPictures.Count = 0 OrElse id <= 0 Then Return
+        Dim key As Integer = triggerType * 100000 + id
+        Dim previous As Integer = 0
+        SyncLock pathAnimTriggerStates
+            pathAnimTriggerStates.TryGetValue(key, previous)
+            If previous = value Then Return
+            pathAnimTriggerStates(key) = value
+        End SyncLock
+        For Each picture As B2SPictureBox In PathAnimPictures.ToArray()
+            picture.HandlePathAnimTrigger(triggerType, id, value, previous)
+        Next
+    End Sub
+
     Public Shared Sub ClearAll(Optional ByVal donotclearnames As Boolean = False)
 #If B2S = "DLL" Then
         IsInfoDirty = True
 #End If
+        For Each picture As B2SPictureBox In PathAnimPictures
+            picture.StopPathAnimation()
+        Next
+        PathAnimPictures.Clear()
+        SyncLock pathAnimTriggerStates
+            pathAnimTriggerStates.Clear()
+        End SyncLock
         If Not donotclearnames Then
             TableName = String.Empty
             TableFileName = String.Empty
@@ -1634,6 +1887,7 @@ Public Partial Class B2SData
         physicsClock.Reset()
         physicsPendingSeconds = 0.0R
         PivotPicturesByName.Clear()
+        PivotStrikeLinks.Clear()
         For Each state As PhysicsBallState In PhysicsBalls
             state.Dispose()
         Next
@@ -1674,6 +1928,9 @@ Public Partial Class B2SData
         IlluminationLocks.Clear()
         UseZOrder = False
         UseDMDZOrder = False
+        CanvasLayerPosition = 0
+        DMDCanvasLayerPosition = 0
+        UnifiedLayerDeck = False
         ZOrderImages.Clear()
         ZOrderDMDImages.Clear()
         UseRotatingImage = False

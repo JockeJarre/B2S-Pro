@@ -104,6 +104,27 @@ Public Class Mouse
         Return True
     End Function
 
+    Private Function MotionPathSequenceGroup(ByVal bulb As Illumination.BulbInfo) As String
+        If bulb Is Nothing OrElse Not bulb.IsImageSnippit OrElse bulb.SnippitInfo Is Nothing OrElse
+           bulb.SnippitInfo.MotionPathSequenceOrder <= 0 Then Return String.Empty
+        Return If(bulb.SnippitInfo.MotionPathSequenceGroup, String.Empty).Trim()
+    End Function
+
+    Private Function IsSelectedMotionPathGroup(ByVal primary As Illumination.BulbInfo) As Boolean
+        Dim groupName As String = MotionPathSequenceGroup(primary)
+        If groupName.Length = 0 OrElse _selectedItems.Count < 2 Then Return False
+        For Each item As InfoBase In _selectedItems
+            Dim bulb As Illumination.BulbInfo = TryCast(item, Illumination.BulbInfo)
+            If bulb Is Nothing OrElse
+               Not String.Equals(MotionPathSequenceGroup(bulb), groupName, StringComparison.OrdinalIgnoreCase) Then Return False
+        Next
+        Return True
+    End Function
+
+    Private Function IsSelectedSynchronizedResizeGroup(ByVal primary As Illumination.BulbInfo) As Boolean
+        Return IsSelectedPictureAnimationGroup(primary) OrElse IsSelectedMotionPathGroup(primary)
+    End Function
+
     Private Function IsSelectedSnippetTransform(ByVal primary As Illumination.BulbInfo) As Boolean
         If primary Is Nothing OrElse Not primary.IsImageSnippit Then Return False
         Return IsSelectedPictureAnimationGroup(primary) OrElse (_selectedItems.Count = 1 AndAlso IsSelected(primary))
@@ -513,6 +534,22 @@ Public Class Mouse
     Private IsMatchingPerspectiveDepth As Boolean = False
     Private IsMatchingPerspectiveLeft As Boolean = False
     Private IsMatchingPerspectiveRight As Boolean = False
+    ' Text box shape handles (bend, depth, left/right height).
+    Private IsMatchingTextBend As Boolean = False
+    Private IsMatchingTextDepth As Boolean = False
+    Private IsMatchingTextLeft As Boolean = False
+    Private IsMatchingTextRight As Boolean = False
+    Private ReadOnly Property IsMatchingTextShape As Boolean
+        Get
+            Return IsMatchingTextBend OrElse IsMatchingTextDepth OrElse IsMatchingTextLeft OrElse IsMatchingTextRight
+        End Get
+    End Property
+    Private Sub ClearTextShapeMatches()
+        IsMatchingTextBend = False
+        IsMatchingTextDepth = False
+        IsMatchingTextLeft = False
+        IsMatchingTextRight = False
+    End Sub
     Private rotationStartAngle As Single = 0.0F
     Private IsMatchingX As Boolean = False
     Private IsMatchingGrillHeightX As Boolean = False
@@ -521,6 +558,7 @@ Public Class Mouse
 
     Private currentStartLocation As Point = Nothing
     Private currentStartSize As Size = Nothing
+    Private currentStartReelDigitWidth As Integer = 0
     Private currentMouseLocation As Point = Nothing
     Private dragStarted As Boolean = False
 
@@ -528,6 +566,31 @@ Public Class Mouse
     Private moveParentLocation As Point = Nothing
 
     Public Property factor() As Double = 1
+
+    Private Function ScoreDigitCellSize(ByVal score As ReelAndLED.ScoreInfo, ByVal scoreSize As Size) As Size
+        If score Is Nothing OrElse score.Digits <= 0 OrElse scoreSize.Width <= 1 OrElse scoreSize.Height <= 1 Then Return Size.Empty
+        Dim width As Single = (scoreSize.Width - score.Spacing / 2.0F * (score.Digits - 1)) / score.Digits
+        Do While width * score.Digits > scoreSize.Width - 1 AndAlso width > 1
+            width -= 1
+        Loop
+        Return New Size(Math.Max(1, CInt(width)), Math.Max(1, scoreSize.Height - 1))
+    End Function
+
+    Private Function DisplayedReelDigitWidth(ByVal score As ReelAndLED.ScoreInfo, ByVal scoreSize As Size) As Integer
+        If score Is Nothing Then Return 0
+        If score.ReelDigitWidth > 0 Then Return score.ReelDigitWidth
+        Dim cellSize As Size = ScoreDigitCellSize(score, scoreSize)
+        If cellSize.IsEmpty Then Return 0
+        Dim source As Image = GetReelImage(score.ReelType,
+                                           score.ReelColor,
+                                           Backglass.currentData.UseDream7LEDs,
+                                           Backglass.currentData.D7Thickness,
+                                           Backglass.currentData.D7Shear,
+                                           Backglass.currentData.D7Glow,
+                                           cellSize)
+        If source Is Nothing Then Return 0
+        Return ReelImageSizing.FittedContentSize(source, cellSize).Width
+    End Function
 
     Public ReadOnly Property IsMouseOverGrillRemover() As Boolean
         Get
@@ -805,7 +868,8 @@ Public Class Mouse
                 End If
                 dragStarted = True
                 If currentScore IsNot Nothing OrElse (Not IsMatchingRotation AndAlso Not IsMatchingPerspectiveDepth AndAlso
-                   Not IsMatchingPerspectiveLeft AndAlso Not IsMatchingPerspectiveRight) Then parent.BeginDragPreview(_selectedItems)
+                   Not IsMatchingPerspectiveLeft AndAlso Not IsMatchingPerspectiveRight AndAlso
+                   Not (IsMatchingTextShape AndAlso currentBulb IsNot Nothing)) Then parent.BeginDragPreview(_selectedItems)
             End If
 
             Backglass.currentData.IsDirty = True
@@ -847,6 +911,46 @@ Public Class Mouse
                 If My.Computer.Keyboard.ShiftKeyDown Then depth = Math.Round(depth * 10.0) / 10.0
                 currentScore.PerspectiveDepth = CSng(depth)
                 RaiseEvent SelectedItemMoving(sender, New MouseMoveEventArgs(MouseMoveEventArgs.eItemType.Score, currentScore.Location, currentScore.Size))
+            ElseIf IsMatchingTextShape AndAlso currentBulb IsNot Nothing Then
+                ' Pointer in the text box's own (unrotated) screen coordinates.
+                Dim centerX As Double = (currentBulb.Location.X + currentBulb.Size.Width / 2.0) * factor
+                Dim centerY As Double = (currentBulb.Location.Y + currentBulb.Size.Height / 2.0) * factor
+                Dim radians As Double = -currentBulb.LightRotationAngle * Math.PI / 180.0
+                Dim dx As Double = e.X - centerX
+                Dim dy As Double = e.Y - centerY
+                Dim localHorizontal As Double = dx * Math.Cos(radians) - dy * Math.Sin(radians)
+                Dim localVertical As Double = dx * Math.Sin(radians) + dy * Math.Cos(radians)
+                Dim halfHeight As Double = Math.Max(1.0, currentBulb.Size.Height * factor / 2.0)
+                If IsMatchingTextBend Then
+                    ' The bend dot rests on the bottom middle; up arches, down curves.
+                    Dim bend As Double = Math.Max(-1.0, Math.Min(1.0, (halfHeight - localVertical) / (halfHeight * 2.0)))
+                    If My.Computer.Keyboard.ShiftKeyDown Then bend = Math.Round(bend * 10.0) / 10.0
+                    currentBulb.TextBend = CSng(bend)
+                ElseIf IsMatchingTextDepth Then
+                    Dim travel As Double = Math.Max(30.0, currentBulb.Size.Width * factor * 0.45)
+                    Dim depth As Double = Math.Max(-1.0, Math.Min(1.0, localHorizontal / travel))
+                    If My.Computer.Keyboard.ShiftKeyDown Then depth = Math.Round(depth * 10.0) / 10.0
+                    currentBulb.TextPerspectiveDepth = CSng(depth)
+                Else
+                    ' Same as the score window's corner handles.
+                    Dim depth As Single = Math.Max(-1.0F, Math.Min(1.0F, currentBulb.TextPerspectiveDepth))
+                    Dim amount As Single = Math.Abs(depth)
+                    Dim nearScale As Single = 1.0F + 0.06F * amount
+                    Dim farScale As Single = 1.0F - 0.58F * amount
+                    Dim baseScale As Single = If(IsMatchingTextLeft,
+                                                 If(depth >= 0.0F, nearScale, farScale),
+                                                 If(depth >= 0.0F, farScale, nearScale))
+                    Dim endScale As Double = Math.Max(0.2, Math.Min(2.5, -localVertical / (halfHeight * Math.Max(0.1F, baseScale))))
+                    If My.Computer.Keyboard.ShiftKeyDown Then endScale = Math.Round(endScale * 10.0) / 10.0
+                    If IsMatchingTextLeft Then
+                        currentBulb.TextPerspectiveLeftScale = CSng(endScale)
+                    Else
+                        currentBulb.TextPerspectiveRightScale = CSng(endScale)
+                    End If
+                End If
+                currentBulb.IsIlluminatedImageDirty = True
+                parent.Refresh()
+                RaiseEvent SelectedItemMoving(sender, New MouseMoveEventArgs(MouseMoveEventArgs.eItemType.Bulb, currentBulb.Location, currentBulb.Size))
             ElseIf IsMatchingLightRotation AndAlso currentBulb IsNot Nothing Then
                 Dim centerX As Double = (currentBulb.Location.X + currentBulb.Size.Width / 2.0) * factor
                 Dim centerY As Double = (currentBulb.Location.Y + currentBulb.Size.Height / 2.0) * factor
@@ -910,10 +1014,25 @@ Public Class Mouse
                 If current.Size.Width < minsize OrElse current.Size.Height < minsize Then
                     current.Size = New Size(Math.Max(current.Size.Width, minsize), Math.Max(current.Size.Height, minsize))
                 End If
-                ' Imported picture-sequence frames occupy one shared rectangle.
-                ' Resizing any frame therefore resizes and repositions the whole
-                ' automatically selected PA_ group as one editor object.
-                If currentBulb IsNot Nothing AndAlso IsSelectedPictureAnimationGroup(currentBulb) Then
+                ' Proportional imported reel art is normally fitted inside each
+                ' digit cell. A top/bottom handle changes only the digit height;
+                ' retain the width that was visible when the drag started. A
+                ' corner changes both axes, so apply only its per-cell width
+                ' delta. Side-only resizing keeps the established fit behavior.
+                If currentScore IsNot Nothing AndAlso ReelLibraryChanges.KeepDigitAspect(currentScore) AndAlso
+                   (IsMatchingTop OrElse IsMatchingBottom) AndAlso currentStartReelDigitWidth > 0 Then
+                    Dim digitWidth As Integer = currentStartReelDigitWidth
+                    If IsMatchingLeft OrElse IsMatchingRight Then
+                        Dim startCell As Size = ScoreDigitCellSize(currentScore, currentStartSize)
+                        Dim currentCell As Size = ScoreDigitCellSize(currentScore, currentScore.Size)
+                        digitWidth += currentCell.Width - startCell.Width
+                    End If
+                    currentScore.ReelDigitWidth = Math.Max(1, digitWidth)
+                End If
+                ' Imported picture-sequence frames and collapsed motion groups
+                ' each occupy one authored rectangle. Resizing the representative
+                ' therefore resizes every selected member as one editor object.
+                If currentBulb IsNot Nothing AndAlso IsSelectedSynchronizedResizeGroup(currentBulb) Then
                     For Each selected As InfoBase In _selectedItems
                         selected.Location = current.Location
                         selected.Size = current.Size
@@ -975,6 +1094,16 @@ Public Class Mouse
     Private Sub Parent_MouseDown(sender As Object, e As System.Windows.Forms.MouseEventArgs)
         If e.Button = MouseButtons.Left Then
             parent.Cursor = CalcMouseLocation(e.X, e.Y, currentBulb, currentScore, currentDMDCopyArea)
+            If Not My.Computer.Keyboard.CtrlKeyDown Then
+                Dim selectedCursor As Cursor = Cursors.Default
+                Dim selectedBulb As Illumination.BulbInfo = SelectedBulbAtPoint(e.X, e.Y, selectedCursor)
+                If selectedBulb IsNot Nothing Then
+                    currentBulb = selectedBulb
+                    currentScore = Nothing
+                    currentDMDCopyArea = Nothing
+                    parent.Cursor = selectedCursor
+                End If
+            End If
             If currentBulb IsNot Nothing AndAlso LayerManager.IsLocked(currentBulb) Then currentBulb = Nothing
             If currentScore IsNot Nothing AndAlso LayerManager.IsLocked(currentScore) Then currentScore = Nothing
             ' remember whether the DMD copy rectangle was clicked
@@ -1012,7 +1141,13 @@ Public Class Mouse
             If current IsNot Nothing Then
                 currentStartLocation = current.Location
                 currentStartSize = current.Size
-                If currentScore IsNot Nothing Then rotationStartAngle = currentScore.RotationAngle
+                currentStartReelDigitWidth = 0
+                If currentScore IsNot Nothing Then
+                    rotationStartAngle = currentScore.RotationAngle
+                    If ReelLibraryChanges.KeepDigitAspect(currentScore) Then
+                        currentStartReelDigitWidth = DisplayedReelDigitWidth(currentScore, currentStartSize)
+                    End If
+                End If
                 If currentBulb IsNot Nothing AndAlso Not currentBulb.IsImageSnippit Then lightRotationPendingAngle = currentBulb.LightRotationAngle
                 currentMouseLocation = New Point(e.X, e.Y)
                 ' SelectedBulb/SelectedScore already raises SelectedItemClicked when
@@ -1086,7 +1221,7 @@ Public Class Mouse
     Private Sub Parent_MouseUp(sender As Object, e As System.Windows.Forms.MouseEventArgs)
         ' Only commit movement, settings and undo when a real drag occurred.
         If dragStarted Then
-            If currentBulb IsNot Nothing AndAlso IsSelectedPictureAnimationGroup(currentBulb) AndAlso
+            If currentBulb IsNot Nothing AndAlso IsSelectedSynchronizedResizeGroup(currentBulb) AndAlso
                (IsMatchingLeft OrElse IsMatchingRight OrElse IsMatchingTop OrElse IsMatchingBottom) Then
                 For Each selected As InfoBase In _selectedItems
                     Dim oldLocation As Point = If(groupStartLocations.ContainsKey(selected), groupStartLocations(selected), currentStartLocation)
@@ -1129,6 +1264,7 @@ Public Class Mouse
         IsMatchingPerspectiveRight = False
         IsMatchingPictureAnimationRotation = False
         IsMatchingLightRotation = False
+        ClearTextShapeMatches()
         pictureAnimationPendingAngle = 0.0F
         lightRotationPendingAngle = 0.0F
         dragStarted = False
@@ -1176,6 +1312,12 @@ Public Class Mouse
         Dim clickedDMD As InfoBase = Nothing
         CalcMouseLocation(e.X, e.Y, clickedBulb, clickedScore, clickedDMD, False)
 
+        ' A highlighted layer object remains the intended edit target even when
+        ' a higher object overlaps it. Normal unselected clicks still use visual
+        ' Z order; this preference applies only to the current selection.
+        Dim selectedBulb As Illumination.BulbInfo = SelectedBulbAtPoint(e.X, e.Y)
+        If selectedBulb IsNot Nothing Then clickedBulb = selectedBulb
+
         ' A double-click on the blue center handle restores the complete score
         ' transform to a normal rectangular display. A single drag on the same
         ' handle retains its existing left/right depth behavior.
@@ -1186,12 +1328,28 @@ Public Class Mouse
             Return
         End If
 
+        ' Double-click on a shaped text box's center dot: back to flat text (like
+        ' scores). Flat text keeps opening its settings on a double-click.
+        If clickedBulb IsNot Nothing AndAlso IsMatchingTextDepth AndAlso
+           B2SPictureBox.IsShapeableText(clickedBulb) AndAlso Not clickedBulb.TextShape().IsFlat AndAlso
+           Not LayerManager.IsLocked(clickedBulb) Then
+            clickedBulb.TextBend = 0.0F
+            clickedBulb.TextPerspectiveDepth = 0.0F
+            clickedBulb.TextPerspectiveLeftScale = 1.0F
+            clickedBulb.TextPerspectiveRightScale = 1.0F
+            clickedBulb.IsIlluminatedImageDirty = True
+            If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
+            parent.Refresh()
+            RaiseEvent SelectedItemMoving(Me, New MouseMoveEventArgs(MouseMoveEventArgs.eItemType.Bulb, clickedBulb.Location, clickedBulb.Size))
+            Return
+        End If
+
         If clickedBulb Is Nothing OrElse LayerManager.IsLocked(clickedBulb) Then Return
 
-        ' Preserve a selected text group when opening its shared settings.
-        ' Other object shortcuts retain their existing single-object behavior.
-        If IsSelected(clickedBulb) AndAlso Not clickedBulb.IsImageSnippit AndAlso
-           Not String.IsNullOrEmpty(clickedBulb.Text) Then
+        ' Preserve any highlighted bulb group when opening shared settings.
+        ' The Designer filters that group to the clicked object's compatible type
+        ' before handing it to the light, flasher, text, or snippet editor.
+        If IsSelected(clickedBulb) Then
             SetSelection(New Generic.List(Of InfoBase)(_selectedItems), clickedBulb, True)
         Else
             SelectSingle(clickedBulb)
@@ -1199,6 +1357,30 @@ Public Class Mouse
         parent.Invalidate()
         parent.BeginInvoke(New MethodInvoker(Sub() OpenBulbSettingsShortcut(clickedBulb)))
     End Sub
+
+    Private Function SelectedBulbAtPoint(ByVal x As Integer,
+                                         ByVal y As Integer,
+                                         Optional ByRef hitCursor As Cursor = Nothing) As Illumination.BulbInfo
+        Dim candidates As New Generic.List(Of Illumination.BulbInfo)()
+        If SelectedBulb IsNot Nothing AndAlso IsSelected(SelectedBulb) Then candidates.Add(SelectedBulb)
+        For Each item As InfoBase In _selectedItems
+            Dim bulb As Illumination.BulbInfo = TryCast(item, Illumination.BulbInfo)
+            If bulb IsNot Nothing AndAlso Not candidates.Contains(bulb) Then candidates.Add(bulb)
+        Next
+
+        Dim designX As Single = CSng(x / factor)
+        Dim designY As Single = CSng(y / factor)
+        For Each bulb As Illumination.BulbInfo In candidates
+            If LayerManager.IsLocked(bulb) OrElse Not LayerManager.IsVisible(bulb) Then Continue For
+            Dim hit As InfoBase = Nothing
+            Dim cursor As Cursor = CalcItem(bulb, designX, designY, hit, False)
+            If cursor <> Cursors.Default AndAlso Object.ReferenceEquals(hit, bulb) Then
+                hitCursor = cursor
+                Return bulb
+            End If
+        Next
+        Return Nothing
+    End Function
 
     Private Sub ResetScoreTransform(ByVal score As ReelAndLED.ScoreInfo)
         If score Is Nothing Then Return
@@ -1220,96 +1402,13 @@ Public Class Mouse
         B2SBackglassDesigner.formDesigner.OpenSelectedObjectSettings()
     End Sub
 
-    Private Function ClickMatchingControl(ByVal root As Control,
-                                          ByVal preferredTexts() As String,
-                                          ByVal preferredNames() As String) As Boolean
-        For Each wanted As String In preferredTexts
-            For Each child As Control In AllChildControls(root)
-                If String.Equals(child.Text.Trim(), wanted, StringComparison.OrdinalIgnoreCase) Then
-                    If PerformControlClick(child) Then Return True
-                End If
-            Next
-        Next
-        For Each wanted As String In preferredNames
-            For Each child As Control In AllChildControls(root)
-                If child.Name.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0 Then
-                    If PerformControlClick(child) Then Return True
-                End If
-            Next
-        Next
-        Return False
-    End Function
-
-    Private Function AllChildControls(ByVal root As Control) As Generic.List(Of Control)
-        Dim result As New Generic.List(Of Control)()
-        For Each child As Control In root.Controls
-            result.Add(child)
-            result.AddRange(AllChildControls(child))
-        Next
-        Return result
-    End Function
-
-    Private Function PerformControlClick(ByVal control As Control) As Boolean
-        If Not control.Enabled Then Return False
-        Dim clickable As IButtonControl = TryCast(control, IButtonControl)
-        If clickable IsNot Nothing Then
-            clickable.PerformClick()
-            Return True
-        End If
-        Dim clickMethod = control.GetType().GetMethod("PerformClick", Reflection.BindingFlags.Instance Or Reflection.BindingFlags.Public)
-        If clickMethod IsNot Nothing Then
-            clickMethod.Invoke(control, Nothing)
-            Return True
-        End If
-        Return False
-    End Function
-
-    Private Function ClickMatchingToolStripItem(ByVal root As Control,
-                                                ByVal preferredTexts() As String,
-                                                ByVal preferredNames() As String) As Boolean
-        For Each child As Control In AllChildControls(root)
-            If Not TypeOf child Is ToolStrip Then Continue For
-            Dim strip As ToolStrip = DirectCast(child, ToolStrip)
-            If ClickMatchingToolStripItems(strip.Items, preferredTexts, preferredNames) Then Return True
-        Next
-        Return False
-    End Function
-
-    Private Function ClickMatchingToolStripItems(ByVal items As ToolStripItemCollection,
-                                                 ByVal preferredTexts() As String,
-                                                 ByVal preferredNames() As String) As Boolean
-        For Each wanted As String In preferredTexts
-            For Each item As ToolStripItem In items
-                If String.Equals(item.Text.Replace("&", "").Trim(), wanted, StringComparison.OrdinalIgnoreCase) AndAlso item.Enabled Then
-                    item.PerformClick()
-                    Return True
-                End If
-            Next
-        Next
-        For Each wanted As String In preferredNames
-            For Each item As ToolStripItem In items
-                If item.Name.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0 AndAlso item.Enabled Then
-                    item.PerformClick()
-                    Return True
-                End If
-                Dim dropDown As ToolStripDropDownItem = TryCast(item, ToolStripDropDownItem)
-                If dropDown IsNot Nothing AndAlso ClickMatchingToolStripItems(dropDown.DropDownItems, preferredTexts, preferredNames) Then Return True
-            Next
-        Next
-        Return False
-    End Function
-
 
     Private Sub ContextMenuItems_ItemClicked(ByVal sender As Object, ByVal e As System.Windows.Forms.ToolStripItemClickedEventArgs)
         If e.ClickedItem.Tag IsNot Nothing Then
             If TypeOf e.ClickedItem.Tag Is Illumination.BulbInfo Then
                 SelectedBulb = e.ClickedItem.Tag
-                bulbs.Remove(SelectedBulb)
-                bulbs.Insert(0, SelectedBulb)
             ElseIf TypeOf e.ClickedItem.Tag Is ReelAndLED.ScoreInfo Then
                 SelectedScore = e.ClickedItem.Tag
-                scores.Remove(SelectedScore)
-                scores.Insert(0, SelectedScore)
             End If
         End If
         parent.Invalidate()
@@ -1355,6 +1454,7 @@ Public Class Mouse
         IsMatchingPerspectiveDepth = False
         IsMatchingPerspectiveLeft = False
         IsMatchingPerspectiveRight = False
+        ClearTextShapeMatches()
         If lookforMatchingX Then
             IsMatchingX = False
             IsMatchingGrillHeightX = False
@@ -1403,6 +1503,27 @@ Public Class Mouse
                 IsMatchingRotation = True
                 currentScoreWithMouseOver = SelectedScore
                 Return Cursors.Hand
+            End If
+        End If
+        ' Text box shape handles, checked first like the score window handles.
+        If SelectedBulb IsNot Nothing AndAlso ShowIlluFrames AndAlso _selectedItems.Count = 1 AndAlso
+           LayerManager.IsVisible(SelectedBulb) AndAlso Not LayerManager.IsLocked(SelectedBulb) AndAlso
+           B2SPictureBox.IsShapeableText(SelectedBulb) Then
+            Dim shapeHandles As PointF() = parent.TextShapeHandlePoints(SelectedBulb, CSng(factor))
+            Dim hit As Func(Of PointF, Double, Boolean) =
+                Function(p As PointF, r As Double) (x - p.X) * (x - p.X) + (y - p.Y) * (y - p.Y) <= r * r
+            If hit(shapeHandles(5), 9.0) Then
+                IsMatchingTextBend = True
+            ElseIf hit(shapeHandles(0), 9.0) Then
+                IsMatchingTextLeft = True
+            ElseIf hit(shapeHandles(1), 9.0) Then
+                IsMatchingTextRight = True
+            ElseIf hit(shapeHandles(4), 10.0) Then
+                IsMatchingTextDepth = True
+            End If
+            If IsMatchingTextShape Then
+                currentBulbWithMouseOver = SelectedBulb
+                Return If(IsMatchingTextDepth, Cursors.SizeWE, Cursors.SizeNS)
             End If
         End If
         If SelectedBulb IsNot Nothing AndAlso ShowIlluFrames AndAlso LayerManager.IsVisible(SelectedBulb) AndAlso
@@ -1647,7 +1768,6 @@ Public Class Mouse
                 LastScoreReelType = .ReelType
                 LastScoreReelColor = .ReelColor
                 ' maybe set dirty flag for a reel recalculation
-                .IsSingleReelSizeDirty = True
             End With
         End If
     End Sub

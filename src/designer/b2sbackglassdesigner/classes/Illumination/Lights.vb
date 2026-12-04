@@ -7,6 +7,22 @@ Namespace Illumination
 
     Public Class Lights
 
+        ' Every frame in one Infinity group shares the same authored selection
+        ' mask and refinement values. Keep the last refined local mask so export,
+        ' canvas redraw and reopen do not repeat the identical full-resolution
+        ' blur work for every animation frame.
+        Private Shared ReadOnly refinedInfinityMaskSync As New Object()
+        Private Shared refinedInfinityMask As Bitmap = Nothing
+        Private Shared refinedInfinityMaskData As String = Nothing
+        Private Shared refinedInfinityMaskRectangle As Rectangle
+        Private Shared refinedInfinityMaskSize As Size
+        Private Shared refinedInfinityMaskRadius As Integer
+        Private Shared refinedInfinityMaskSmooth As Integer
+        Private Shared refinedInfinityMaskFeather As Integer
+        Private Shared refinedInfinityMaskShiftEdge As Integer
+        Private Shared refinedInfinityMaskEdgeSoftness As Integer
+        Private Shared refinedInfinityMaskOutwardDiffusion As Integer
+
         Public Event ReportProgress(ByVal sender As Object, ByVal e As LightsProgressEventArgs)
         Public Class LightsProgressEventArgs
             Inherits System.EventArgs
@@ -38,113 +54,7 @@ Namespace Illumination
             End Get
         End Property
 
-        Public Event ImageIsRendered(ByVal sender As Object, ByVal e As ImageEventArgs)
-        Public Class ImageEventArgs
-            Inherits EventArgs
-
-            Public Image As Image = Nothing
-
-            Public Sub New(ByVal _image As Image)
-                Image = _image
-            End Sub
-        End Class
-
         Public Property factor() As Double = 1
-
-        Private newimage As Image = Nothing
-        Public ReadOnly Property Image() As Image
-            Get
-                Return newimage
-            End Get
-        End Property
-
-        Public Sub PrepareImage(currentimage As Image)
-            Static bulbcount As Integer = 0
-            If bulbs.Count > 0 AndAlso bulbcount <> bulbs.Count Then
-                bulbcount = bulbs.Count
-                newimage = New Bitmap(currentimage.Width, currentimage.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb)
-                lightcreation.MergeLayers(currentimage, newimage)
-                ClearImage()
-            End If
-        End Sub
-        Private Function GetBulbsBackToFront() As Generic.List(Of Illumination.BulbInfo)
-            Dim result As New Generic.List(Of Illumination.BulbInfo)()
-            If bulbs Is Nothing Then Return result
-            For Each bulb As Illumination.BulbInfo In bulbs
-                result.Add(bulb)
-            Next
-            result.Sort(Function(left As Illumination.BulbInfo, right As Illumination.BulbInfo)
-                            Dim compare As Integer = left.ZOrder.CompareTo(right.ZOrder)
-                            If compare <> 0 Then Return compare
-
-                            ' Objects may intentionally share a Z layer. The collection order
-                            ' is their tie-break order: lower collection indexes are visually
-                            ' farther forward, so draw higher indexes first (back to front).
-                            Dim leftIndex As Integer = bulbs.IndexOf(left)
-                            Dim rightIndex As Integer = bulbs.IndexOf(right)
-                            Return rightIndex.CompareTo(leftIndex)
-                        End Function)
-            Return result
-        End Function
-
-        Public Sub DrawImage(currentimage As Image, _
-                             Optional ByVal rominfofilter As String = "")
-            If bulbs.Count > 0 Then
-                newimage = New Bitmap(currentimage.Width, currentimage.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb)
-                Using gr As Graphics = Graphics.FromImage(newimage)
-                    gr.Clear(Color.Transparent)
-                    gr.SmoothingMode = SmoothingMode.HighQuality
-                    gr.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit
-                    For Each bulb As Illumination.BulbInfo In GetBulbsBackToFront()
-                        With bulb
-                            Dim getin As Boolean = (String.IsNullOrEmpty(rominfofilter) OrElse .RomInfo2String.Equals(rominfofilter))
-                            getin = getin AndAlso Not .IsImageSnippit
-                            If getin Then
-                                If Not String.IsNullOrEmpty(.Text) Then
-                                    Dim font As Font = New Font(.FontName, .FontSize, .FontStyle)
-                                    lightcreation.DrawLight(gr, New Rectangle(.Location, .Size), .Text, font, .TextAlignment, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity)
-                                    font.Dispose()
-                                Else
-                                    lightcreation.DrawLight(gr, New Rectangle(.Location, .Size), , , , .IlluMode)
-                                End If
-                            End If
-                        End With
-                    Next
-                End Using
-                lightcreation.MergeLayers(currentimage, newimage)
-                Using gr As Graphics = Graphics.FromImage(newimage)
-                    For Each bulb As Illumination.BulbInfo In GetBulbsBackToFront()
-                        With bulb
-                            Dim getin As Boolean = (String.IsNullOrEmpty(rominfofilter) OrElse .RomInfo2String.Equals(rominfofilter))
-                            getin = (getin AndAlso .IsImageSnippit AndAlso .Image IsNot Nothing)
-                            If getin Then
-                                Dim brightness As Single = CSng(Math.Max(0, Math.Min(200, .SnippitInfo.Brightness)) / 100.0R)
-                                If brightness = 1.0F Then
-                                    gr.DrawImage(.Image, New Rectangle(.Location, .Size))
-                                Else
-                                    Using attributes As New ImageAttributes()
-                                        Dim matrix As New ColorMatrix()
-                                        matrix.Matrix00 = brightness
-                                        matrix.Matrix11 = brightness
-                                        matrix.Matrix22 = brightness
-                                        attributes.SetColorMatrix(matrix)
-                                        gr.DrawImage(.Image, New Rectangle(.Location, .Size), 0, 0, .Image.Width, .Image.Height, GraphicsUnit.Pixel, attributes)
-                                    End Using
-                                End If
-                            End If
-                        End With
-                    Next
-                End Using
-            Else
-                newimage = Nothing
-            End If
-        End Sub
-        Public Sub ClearImage()
-            If newimage IsNot Nothing Then
-                newimage.Dispose()
-                newimage = Nothing
-            End If
-        End Sub
 
         Private newimages As Generic.SortedList(Of Integer, ImageInfo) = New Generic.SortedList(Of Integer, ImageInfo)
         Public Class ImageInfo
@@ -244,76 +154,31 @@ Namespace Illumination
             Return adjusted
         End Function
 
-        ' A DirectB2S picture box is always displayed above the form background.
-        ' To represent a snippet physically behind transparent backglass artwork,
-        ' keep only the snippet pixels that fall beneath transparent/partially
-        ' transparent canvas pixels. The exported object stays local-sized and
-        ' never duplicates the full background, avoiding scaling seams.
-        Public Shared Function CreateCanvasClippedSnippet(ByVal source As Image,
-                                                          ByVal canvas As Image,
-                                                          ByVal absoluteRectangle As Rectangle,
-                                                          Optional ByVal preserveSourceResolution As Boolean = False) As Bitmap
-            If source Is Nothing OrElse canvas Is Nothing OrElse absoluteRectangle.Width <= 0 OrElse absoluteRectangle.Height <= 0 Then Return Nothing
-
-            Dim renderedSize As Size = If(preserveSourceResolution, source.Size, absoluteRectangle.Size)
-            Dim rendered As New Bitmap(renderedSize.Width, renderedSize.Height, PixelFormat.Format32bppArgb)
-            Dim canvasBitmap As Bitmap = TryCast(canvas, Bitmap)
-            Dim convertedCanvas As Bitmap = Nothing
+        ' Made Snippet already stores its Quick Selection result in the image's
+        ' own alpha channel. Refine that alpha directly when no separate full-
+        ' canvas selection mask exists. RGB pixels are copied unchanged.
+        Public Shared Function CreateAlphaRefinedSnippet(ByVal source As Image,
+                                                         ByVal maskRadius As Integer,
+                                                         ByVal maskSmooth As Integer,
+                                                         ByVal maskFeather As Integer,
+                                                         ByVal maskShiftEdge As Integer,
+                                                         ByVal maskEdgeSoftness As Integer,
+                                                         ByVal maskOutwardDiffusion As Integer) As Bitmap
+            If source Is Nothing OrElse source.Width <= 0 OrElse source.Height <= 0 Then Return Nothing
+            Dim refined As New Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb)
             Try
-                Using graphics As Graphics = Graphics.FromImage(rendered)
+                Using graphics As Graphics = Graphics.FromImage(refined)
                     graphics.Clear(Color.Transparent)
                     graphics.CompositingMode = CompositingMode.SourceCopy
-                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic
-                    graphics.PixelOffsetMode = PixelOffsetMode.HighQuality
-                    graphics.DrawImage(source, New Rectangle(0, 0, rendered.Width, rendered.Height), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel)
+                    ' Copy pixel-for-pixel; DrawImageUnscaled would rescale non-96-DPI images.
+                    graphics.DrawImage(source, New Rectangle(0, 0, source.Width, source.Height), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel)
                 End Using
-                If canvasBitmap Is Nothing OrElse canvasBitmap.PixelFormat <> PixelFormat.Format32bppArgb Then
-                    convertedCanvas = New Bitmap(canvas.Width, canvas.Height, PixelFormat.Format32bppArgb)
-                    Using graphics As Graphics = Graphics.FromImage(convertedCanvas)
-                        graphics.Clear(Color.Transparent)
-                        graphics.CompositingMode = CompositingMode.SourceCopy
-                        graphics.DrawImage(canvas, New Rectangle(0, 0, canvas.Width, canvas.Height), 0, 0, canvas.Width, canvas.Height, GraphicsUnit.Pixel)
-                    End Using
-                    canvasBitmap = convertedCanvas
-                End If
-
-                Dim bounds As New Rectangle(0, 0, rendered.Width, rendered.Height)
-                Dim renderedData As BitmapData = rendered.LockBits(bounds, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb)
-                Dim canvasBounds As New Rectangle(0, 0, canvasBitmap.Width, canvasBitmap.Height)
-                Dim canvasData As BitmapData = canvasBitmap.LockBits(canvasBounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb)
-                Try
-                    Dim renderedStride As Integer = Math.Abs(renderedData.Stride)
-                    Dim canvasStride As Integer = Math.Abs(canvasData.Stride)
-                    Dim renderedRaw(renderedStride * rendered.Height - 1) As Byte
-                    Dim canvasRaw(canvasStride * canvasBitmap.Height - 1) As Byte
-                    Marshal.Copy(renderedData.Scan0, renderedRaw, 0, renderedRaw.Length)
-                    Marshal.Copy(canvasData.Scan0, canvasRaw, 0, canvasRaw.Length)
-                    For y As Integer = 0 To rendered.Height - 1
-                        Dim renderedRow As Integer = If(renderedData.Stride >= 0, y, rendered.Height - 1 - y) * renderedStride
-                        Dim canvasY As Integer = absoluteRectangle.Y + CInt(Math.Floor(CDbl(y) * absoluteRectangle.Height / rendered.Height))
-                        For x As Integer = 0 To rendered.Width - 1
-                            Dim renderedPixel As Integer = renderedRow + x * 4
-                            Dim canvasX As Integer = absoluteRectangle.X + CInt(Math.Floor(CDbl(x) * absoluteRectangle.Width / rendered.Width))
-                            Dim transmission As Integer = 0
-                            If canvasX >= 0 AndAlso canvasY >= 0 AndAlso canvasX < canvasBitmap.Width AndAlso canvasY < canvasBitmap.Height Then
-                                Dim canvasRow As Integer = If(canvasData.Stride >= 0, canvasY, canvasBitmap.Height - 1 - canvasY) * canvasStride
-                                Dim canvasPixel As Integer = canvasRow + canvasX * 4
-                                transmission = 255 - CInt(canvasRaw(canvasPixel + 3))
-                            End If
-                            renderedRaw(renderedPixel + 3) = CByte((CInt(renderedRaw(renderedPixel + 3)) * transmission + 127) \ 255)
-                        Next
-                    Next
-                    Marshal.Copy(renderedRaw, 0, renderedData.Scan0, renderedRaw.Length)
-                Finally
-                    canvasBitmap.UnlockBits(canvasData)
-                    rendered.UnlockBits(renderedData)
-                End Try
-                Return rendered
+                ArtworkFlasherRenderer.RefineMaskBitmap(refined, maskRadius, maskSmooth, maskFeather, maskShiftEdge,
+                                                         maskEdgeSoftness, maskOutwardDiffusion)
+                Return refined
             Catch
-                rendered.Dispose()
+                refined.Dispose()
                 Return Nothing
-            Finally
-                If convertedCanvas IsNot Nothing Then convertedCanvas.Dispose()
             End Try
         End Function
 
@@ -324,7 +189,13 @@ Namespace Illumination
         Public Shared Function CreateSelectionMaskedSnippet(ByVal source As Image,
                                                              ByVal selectionMaskData As String,
                                                              ByVal absoluteRectangle As Rectangle,
-                                                             Optional ByVal preserveSourceResolution As Boolean = False) As Bitmap
+                                                             Optional ByVal preserveSourceResolution As Boolean = False,
+                                                             Optional ByVal maskRadius As Integer = 0,
+                                                             Optional ByVal maskSmooth As Integer = 0,
+                                                             Optional ByVal maskFeather As Integer = 0,
+                                                             Optional ByVal maskShiftEdge As Integer = 0,
+                                                             Optional ByVal maskEdgeSoftness As Integer = 0,
+                                                             Optional ByVal maskOutwardDiffusion As Integer = 0) As Bitmap
             If source Is Nothing OrElse String.IsNullOrEmpty(selectionMaskData) OrElse
                absoluteRectangle.Width <= 0 OrElse absoluteRectangle.Height <= 0 Then Return Nothing
 
@@ -332,16 +203,46 @@ Namespace Illumination
             Dim rendered As New Bitmap(renderedSize.Width, renderedSize.Height, PixelFormat.Format32bppArgb)
             Dim maskBitmap As Bitmap = Nothing
             Try
-                Using maskStream As New IO.MemoryStream(Convert.FromBase64String(selectionMaskData))
-                    Using decodedMask As New Bitmap(maskStream)
-                        maskBitmap = New Bitmap(decodedMask.Width, decodedMask.Height, PixelFormat.Format32bppArgb)
-                        Using maskGraphics As Graphics = Graphics.FromImage(maskBitmap)
-                            maskGraphics.Clear(Color.Transparent)
-                            maskGraphics.CompositingMode = CompositingMode.SourceCopy
-                            maskGraphics.DrawImageUnscaled(decodedMask, 0, 0)
+                Dim useLocalRefinedMask As Boolean = maskRadius <> 0 OrElse maskSmooth <> 0 OrElse maskFeather <> 0 OrElse maskShiftEdge <> 0 OrElse
+                                                       maskEdgeSoftness <> 0 OrElse maskOutwardDiffusion <> 0
+                If useLocalRefinedMask Then
+                    maskBitmap = GetCachedRefinedInfinityMask(selectionMaskData, absoluteRectangle, renderedSize,
+                                                              maskRadius, maskSmooth, maskFeather, maskShiftEdge,
+                                                              maskEdgeSoftness, maskOutwardDiffusion)
+                End If
+
+                If maskBitmap Is Nothing Then
+                    Using maskStream As New IO.MemoryStream(Convert.FromBase64String(selectionMaskData))
+                        Using decodedMask As New Bitmap(maskStream)
+                            maskBitmap = New Bitmap(decodedMask.Width, decodedMask.Height, PixelFormat.Format32bppArgb)
+                            Using maskGraphics As Graphics = Graphics.FromImage(maskBitmap)
+                                maskGraphics.Clear(Color.Transparent)
+                                maskGraphics.CompositingMode = CompositingMode.SourceCopy
+                                maskGraphics.DrawImageUnscaled(decodedMask, 0, 0)
+                            End Using
                         End Using
                     End Using
-                End Using
+
+                    If useLocalRefinedMask Then
+                        Dim localMask As New Bitmap(rendered.Width, rendered.Height, PixelFormat.Format32bppArgb)
+                        Using maskGraphics As Graphics = Graphics.FromImage(localMask)
+                            maskGraphics.Clear(Color.Transparent)
+                            maskGraphics.CompositingMode = CompositingMode.SourceCopy
+                            maskGraphics.InterpolationMode = InterpolationMode.HighQualityBicubic
+                            maskGraphics.DrawImage(maskBitmap,
+                                                   New Rectangle(0, 0, localMask.Width, localMask.Height),
+                                                   absoluteRectangle,
+                                                   GraphicsUnit.Pixel)
+                        End Using
+                        maskBitmap.Dispose()
+                        maskBitmap = localMask
+                        ArtworkFlasherRenderer.RefineMaskBitmap(maskBitmap, maskRadius, maskSmooth, maskFeather, maskShiftEdge,
+                                                                 maskEdgeSoftness, maskOutwardDiffusion)
+                        StoreRefinedInfinityMask(selectionMaskData, absoluteRectangle, renderedSize,
+                                                 maskRadius, maskSmooth, maskFeather, maskShiftEdge,
+                                                 maskEdgeSoftness, maskOutwardDiffusion, maskBitmap)
+                    End If
+                End If
 
                 Using graphics As Graphics = Graphics.FromImage(rendered)
                     graphics.Clear(Color.Transparent)
@@ -364,10 +265,14 @@ Namespace Illumination
                     Marshal.Copy(maskData.Scan0, maskRaw, 0, maskRaw.Length)
                     For y As Integer = 0 To rendered.Height - 1
                         Dim renderedRow As Integer = If(renderedData.Stride >= 0, y, rendered.Height - 1 - y) * renderedStride
-                        Dim maskY As Integer = absoluteRectangle.Y + CInt(Math.Floor(CDbl(y) * absoluteRectangle.Height / rendered.Height))
+                            Dim maskY As Integer = If(useLocalRefinedMask,
+                                                      y,
+                                                      absoluteRectangle.Y + CInt(Math.Floor(CDbl(y) * absoluteRectangle.Height / rendered.Height)))
                         For x As Integer = 0 To rendered.Width - 1
                             Dim renderedPixel As Integer = renderedRow + x * 4
-                            Dim maskX As Integer = absoluteRectangle.X + CInt(Math.Floor(CDbl(x) * absoluteRectangle.Width / rendered.Width))
+                                Dim maskX As Integer = If(useLocalRefinedMask,
+                                                          x,
+                                                          absoluteRectangle.X + CInt(Math.Floor(CDbl(x) * absoluteRectangle.Width / rendered.Width)))
                             Dim maskAlpha As Integer = 0
                             If maskX >= 0 AndAlso maskY >= 0 AndAlso maskX < maskBitmap.Width AndAlso maskY < maskBitmap.Height Then
                                 Dim maskRow As Integer = If(maskData.Stride >= 0, maskY, maskBitmap.Height - 1 - maskY) * maskStride
@@ -389,6 +294,59 @@ Namespace Illumination
                 If maskBitmap IsNot Nothing Then maskBitmap.Dispose()
             End Try
         End Function
+
+        Private Shared Function GetCachedRefinedInfinityMask(ByVal selectionMaskData As String,
+                                                             ByVal absoluteRectangle As Rectangle,
+                                                             ByVal renderedSize As Size,
+                                                             ByVal maskRadius As Integer,
+                                                             ByVal maskSmooth As Integer,
+                                                             ByVal maskFeather As Integer,
+                                                             ByVal maskShiftEdge As Integer,
+                                                             ByVal maskEdgeSoftness As Integer,
+                                                             ByVal maskOutwardDiffusion As Integer) As Bitmap
+            SyncLock refinedInfinityMaskSync
+                If refinedInfinityMask Is Nothing OrElse
+                   Not refinedInfinityMaskRectangle.Equals(absoluteRectangle) OrElse
+                   Not refinedInfinityMaskSize.Equals(renderedSize) OrElse
+                   refinedInfinityMaskRadius <> maskRadius OrElse
+                   refinedInfinityMaskSmooth <> maskSmooth OrElse
+                   refinedInfinityMaskFeather <> maskFeather OrElse
+                   refinedInfinityMaskShiftEdge <> maskShiftEdge OrElse
+                   refinedInfinityMaskEdgeSoftness <> maskEdgeSoftness OrElse
+                   refinedInfinityMaskOutwardDiffusion <> maskOutwardDiffusion Then Return Nothing
+
+                If Not Object.ReferenceEquals(refinedInfinityMaskData, selectionMaskData) AndAlso
+                   Not String.Equals(refinedInfinityMaskData, selectionMaskData, StringComparison.Ordinal) Then Return Nothing
+
+                Return New Bitmap(refinedInfinityMask)
+            End SyncLock
+        End Function
+
+        Private Shared Sub StoreRefinedInfinityMask(ByVal selectionMaskData As String,
+                                                    ByVal absoluteRectangle As Rectangle,
+                                                    ByVal renderedSize As Size,
+                                                    ByVal maskRadius As Integer,
+                                                    ByVal maskSmooth As Integer,
+                                                    ByVal maskFeather As Integer,
+                                                    ByVal maskShiftEdge As Integer,
+                                                    ByVal maskEdgeSoftness As Integer,
+                                                    ByVal maskOutwardDiffusion As Integer,
+                                                    ByVal mask As Bitmap)
+            If mask Is Nothing Then Return
+            SyncLock refinedInfinityMaskSync
+                If refinedInfinityMask IsNot Nothing Then refinedInfinityMask.Dispose()
+                refinedInfinityMask = New Bitmap(mask)
+                refinedInfinityMaskData = selectionMaskData
+                refinedInfinityMaskRectangle = absoluteRectangle
+                refinedInfinityMaskSize = renderedSize
+                refinedInfinityMaskRadius = maskRadius
+                refinedInfinityMaskSmooth = maskSmooth
+                refinedInfinityMaskFeather = maskFeather
+                refinedInfinityMaskShiftEdge = maskShiftEdge
+                refinedInfinityMaskEdgeSoftness = maskEdgeSoftness
+                refinedInfinityMaskOutwardDiffusion = maskOutwardDiffusion
+            End SyncLock
+        End Sub
 
         Public Sub DrawImages(ByVal currentimage As Image,
                               Optional ByVal currentoffimage As Image = Nothing,
@@ -472,12 +430,8 @@ Namespace Illumination
                                             Dim lowerintensity As Integer = Math.Max(.Intensity - 2, 1)
                                             If .DodgeColor <> Nothing Then lowerintensity = 3
                                             'Dim lowerintensity As Integer = 1
-                                            If illuimage Is Nothing Then illuimage = lightcreation.CreateOverlayImage(If(artworkBackdrop, currentimage), rect, rectX, .Intensity, .LightColor, .DodgeColor, .Text, font, .TextAlignment, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .LightBehindCanvas)
-                                            Dim offimage As Image = If(currentoffimage IsNot Nothing, lightcreation.CreateOverlayImage(If(offArtworkBackdrop, currentoffimage), rect, rectX, lowerintensity, .LightColor, Nothing, .Text, font, .TextAlignment, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .LightBehindCanvas), Nothing)
-                                            If .LightBehindCanvas Then
-                                                illuimage = ClipLightBehindCanvas(illuimage, currentimage, rectX)
-                                                offimage = ClipLightBehindCanvas(offimage, If(currentoffimage, currentimage), rectX)
-                                            End If
+                                            If illuimage Is Nothing Then illuimage = lightcreation.CreateOverlayImage(If(artworkBackdrop, currentimage), rect, rectX, .Intensity, .LightColor, .DodgeColor, .DrawnText(), font, .TextAlignment, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .SeparateLightLayer, .TextShape())
+                                            Dim offimage As Image = If(currentoffimage IsNot Nothing, lightcreation.CreateOverlayImage(If(offArtworkBackdrop, currentoffimage), rect, rectX, lowerintensity, .LightColor, Nothing, .DrawnText(), font, .TextAlignment, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .SeparateLightLayer, .TextShape()), Nothing)
                                             imageinfo = New ImageInfo(.ID, .Name, illuimage,
                                                                              offimage,
                                                                              rectX,
@@ -487,12 +441,8 @@ Namespace Illumination
                                             Dim lowerintensity As Integer = Math.Max(.Intensity - 2, 1)
                                             If .DodgeColor <> Nothing Then lowerintensity = 3
                                             'Dim lowerintensity As Integer = 1
-                                            If illuimage Is Nothing Then illuimage = lightcreation.CreateOverlayImage(If(artworkBackdrop, currentimage), rect, rectX, .Intensity, .LightColor, .DodgeColor, "", Nothing, eTextAlignment.Center, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .LightBehindCanvas)
-                                            Dim offimage As Image = If(currentoffimage IsNot Nothing, lightcreation.CreateOverlayImage(If(offArtworkBackdrop, currentoffimage), rect, rectX, lowerintensity, .LightColor, Nothing, "", Nothing, eTextAlignment.Center, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .LightBehindCanvas), Nothing)
-                                            If .LightBehindCanvas Then
-                                                illuimage = ClipLightBehindCanvas(illuimage, currentimage, rectX)
-                                                offimage = ClipLightBehindCanvas(offimage, If(currentoffimage, currentimage), rectX)
-                                            End If
+                                            If illuimage Is Nothing Then illuimage = lightcreation.CreateOverlayImage(If(artworkBackdrop, currentimage), rect, rectX, .Intensity, .LightColor, .DodgeColor, "", Nothing, eTextAlignment.Center, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .SeparateLightLayer)
+                                            Dim offimage As Image = If(currentoffimage IsNot Nothing, lightcreation.CreateOverlayImage(If(offArtworkBackdrop, currentoffimage), rect, rectX, lowerintensity, .LightColor, Nothing, "", Nothing, eTextAlignment.Center, .IlluMode, .GlowSoftness, .GlowFalloff, .GlowIntensity, .SelectionMaskData, .SelectionFeather, .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask, .FlasherStyle, .FlasherSaturation, .FlasherHighlightProtection, .FlasherDarkAreaLift, .FlasherHotspotX, .FlasherHotspotY, .LightDiffusion, .LightTemperature, .UsesArtworkPixelRenderer, .ArtworkContrast, .MaskRadius, .MaskSmartRadius, .MaskSmooth, .MaskFeather, .MaskContrast, .MaskShiftEdge, .FlasherRadialSpikes, .LightRotationAngle, .SeparateLightLayer), Nothing)
                                             imageinfo = New ImageInfo(.ID, .Name, illuimage,
                                                                              offimage,
                                                                              rectX,
@@ -503,17 +453,38 @@ Namespace Illumination
                                     Dim rect As Rectangle = New Rectangle(.Location, .Size)
                                     Dim adjustedSnippet As Image = CreateBrightnessAdjustedSnippet(.Image, .SnippitInfo.Brightness)
                                     If Not String.IsNullOrEmpty(.SelectionMaskData) Then
-                                        Dim maskedSnippet As Image = CreateSelectionMaskedSnippet(adjustedSnippet, .SelectionMaskData, rect)
+                                        Dim isInfinity As Boolean = Not String.IsNullOrEmpty(.SnippitInfo.InfinityLightsGroup)
+                                        Dim maskedSnippet As Image = CreateSelectionMaskedSnippet(adjustedSnippet, .SelectionMaskData, rect, False,
+                                                                                                  If(isInfinity, .MaskRadius, 0),
+                                                                                                  If(isInfinity, .MaskSmooth, 0),
+                                                                                                  If(isInfinity, .MaskFeather, 0),
+                                                                                                  If(isInfinity, .MaskShiftEdge, .SnippitInfo.MaskShiftEdge),
+                                                                                                  If(isInfinity, 0, .SnippitInfo.MaskEdgeSoftness),
+                                                                                                  If(isInfinity, 0, .SnippitInfo.MaskOutwardDiffusion))
                                         If maskedSnippet IsNot Nothing Then
                                             If Not Object.ReferenceEquals(adjustedSnippet, .Image) Then adjustedSnippet.Dispose()
                                             adjustedSnippet = maskedSnippet
                                         End If
-                                    End If
-                                    If .SnippitInfo.BehindCanvas Then
-                                        Dim clippedSnippet As Image = CreateCanvasClippedSnippet(adjustedSnippet, currentimage, rect)
-                                        If clippedSnippet IsNot Nothing Then
+                                    ElseIf .SnippitInfo.MaskShiftEdge <> 0 OrElse .SnippitInfo.MaskEdgeSoftness <> 0 OrElse
+                                           .SnippitInfo.MaskOutwardDiffusion <> 0 Then
+                                        Dim refinedSnippet As Image = CreateAlphaRefinedSnippet(adjustedSnippet,
+                                                                                               0,
+                                                                                               0,
+                                                                                               0,
+                                                                                               .SnippitInfo.MaskShiftEdge,
+                                                                                               .SnippitInfo.MaskEdgeSoftness,
+                                                                                               .SnippitInfo.MaskOutwardDiffusion)
+                                        If refinedSnippet IsNot Nothing Then
                                             If Not Object.ReferenceEquals(adjustedSnippet, .Image) Then adjustedSnippet.Dispose()
-                                            adjustedSnippet = clippedSnippet
+                                            adjustedSnippet = refinedSnippet
+                                        End If
+                                    End If
+                                    If Not String.IsNullOrEmpty(.SnippitInfo.InfinityLightsGroup) AndAlso
+                                       .GlobalMaskLayerExplicit AndAlso Not .InFrontOfGlobalMask Then
+                                        Dim globallyMaskedSnippet As Image = lightcreation.CreateGlobalMaskedSnippet(adjustedSnippet, rect)
+                                        If globallyMaskedSnippet IsNot Nothing Then
+                                            If Not Object.ReferenceEquals(adjustedSnippet, .Image) Then adjustedSnippet.Dispose()
+                                            adjustedSnippet = globallyMaskedSnippet
                                         End If
                                     End If
                                     If illuimage Is Nothing Then illuimage = adjustedSnippet
@@ -562,16 +533,6 @@ Namespace Illumination
             Next
             cache.Clear()
         End Sub
-
-        Private Shared Function ClipLightBehindCanvas(ByVal lightImage As Image,
-                                                       ByVal canvas As Image,
-                                                       ByVal absoluteRectangle As Rectangle) As Image
-            If lightImage Is Nothing OrElse canvas Is Nothing Then Return lightImage
-            Dim clipped As Bitmap = CreateCanvasClippedSnippet(lightImage, canvas, absoluteRectangle)
-            If clipped Is Nothing Then Return lightImage
-            lightImage.Dispose()
-            Return clipped
-        End Function
 
         Public Sub ClearImages()
             For i As Integer = newimages.Count - 1 To 0 Step -1

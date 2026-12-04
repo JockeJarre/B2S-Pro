@@ -10,7 +10,6 @@ Public Class formBackglass
     Private Declare Function SetForegroundWindow Lib "user32.dll" (ByVal hwnd As IntPtr) As Integer
     Private Declare Function IsWindow Lib "user32.dll" (ByVal hwnd As IntPtr) As Boolean
 
-    Private Const minSize4Image As Integer = 300000
 
     Private B2SScreen As B2SScreen = Nothing  '  was New B2SScreen(), delayed to do later  - Westworld, 2016-11-18
     Private B2SLED As B2SLED = New B2SLED()
@@ -107,11 +106,13 @@ Public Class formBackglass
         switchIDs.UnionWith(B2SData.UsedAnimationSwitchIDs.Keys)
         switchIDs.UnionWith(B2SData.UsedRandomAnimationSwitchIDs.Keys)
         switchIDs.UnionWith(B2SData.GetPhysicsLauncherIDs(5))
+        switchIDs.UnionWith(B2SData.PathAnimTriggerIDs(4))
         For Each id As Integer In switchIDs
             If id > 0 AndAlso id <= 255 AndAlso Not B2SData.UsedRomSwitchIDs.ContainsKey(id) Then B2SData.UsedRomSwitchIDs.Add(id, New B2SBaseBox() {})
         Next
 #If B2S = "EXE" Then
         If switchIDs.Count > 0 Then B2SData.AnnounceTesterSwitches()
+        B2SData.AnnouncePhysicsLaunchers()
         ' The DLL suppresses initial OFF tester messages in EXE mode.
         ' Initialize new switch animation routes here so inverted joins start OFF.
         For Each id As Integer In switchIDs
@@ -129,6 +130,7 @@ Public Class formBackglass
             If picture IsNot Nothing AndAlso picture.NativeRotation Then picture.SetNativeRotationState(state Xor picture.RomInverted)
         Next
         B2SData.SetPivotTriggerState(B2SData.PivotSwitchIDs, id, If(state, 1, 0))
+        B2SData.PathAnimTriggerChanged(4, id, If(state, 1, 0))
         If rising Then
             B2SData.FirePhysicsLaunchers(5, id, 1)
             If B2SData.UsedMotionPathSwitchIDs.ContainsKey(id) Then B2SData.StartMotionPaths(B2SData.UsedMotionPathSwitchIDs(id))
@@ -173,7 +175,6 @@ Public Class formBackglass
     Private formMode As formMode = Nothing
 
     Private startupTimer As Timer = Nothing
-    Private startupCoreCompleted As Boolean = False
 
 #If B2S = "DLL" Then
 
@@ -193,7 +194,6 @@ Public Class formBackglass
     Private rotateSlowDownSteps As Integer = 0
     Private rotateRunTillEnd As Boolean = False
     Private rotateRunToFirstStep As Boolean = False
-    Private rotateSteps As Integer = 0
     Private rotateAngle As Single = 0
     Private rotateTimerInterval As Integer = 0
 
@@ -208,11 +208,7 @@ Public Class formBackglass
     Private sparseImageTiles As New Generic.Dictionary(Of Image, Generic.List(Of SparseImageTile))()
     Private denseImages As New Generic.HashSet(Of Image)()
     Private ReadOnly staticPhysicsImages As New StaticPhysicsImageCache()
-    Private behindCanvasCacheImage As Bitmap = Nothing
-    Private behindCanvasCachePictureBox As B2SPictureBox = Nothing
-    Private behindCanvasCacheBackground As Image = Nothing
-    Private behindCanvasCacheBounds As Rectangle = Rectangle.Empty
-    Private behindCanvasCacheAngle As Single = Single.NaN
+    Private ReadOnly nativeRotationDynamicLightingWorkspace As New DynamicArtworkLighting.Workspace()
     Private b2sProTransparentCanvasBacking As Nullable(Of Color) = Nothing
 
     Private Sub ApplyB2SProTransparentCanvasBacking(ByVal imagesNode As Xml.XmlElement)
@@ -239,13 +235,51 @@ Public Class formBackglass
     Private Const WM_MOUSEACTIVATE As Integer = &H21
 
 #Region " Properties "
+    <Runtime.InteropServices.DllImport("user32.dll")>
+    Private Shared Function GetUpdateRgn(ByVal hWnd As IntPtr, ByVal hRgn As IntPtr, ByVal bErase As Boolean) As Integer
+    End Function
+    <Runtime.InteropServices.DllImport("gdi32.dll")>
+    Private Shared Function CreateRectRgn(ByVal left As Integer, ByVal top As Integer, ByVal right As Integer, ByVal bottom As Integer) As IntPtr
+    End Function
+    <Runtime.InteropServices.DllImport("gdi32.dll")>
+    Private Shared Function DeleteObject(ByVal handle As IntPtr) As Boolean
+    End Function
+    Private Const WM_PAINT As Integer = &HF
+    ' B2S Pro files: the exact area Windows asked to repaint. Windows merges
+    ' separate dirty areas (a rotating snippet and a flashing light) into one
+    ' bounding rectangle for the paint event; painting only the real areas
+    ' keeps a native rotation from stalling while lights flash.
+    Private pendingUpdateRegion As Region
+    Private currentPaintRegion As Region
+
     Protected Overrides Sub WndProc(ByRef m As Message)
+        If m.Msg = WM_PAINT AndAlso B2SData.UnifiedLayerDeck Then CaptureUpdateRegion()
         'Don't allow the window to be activated by swallowing the mouse event.
         If B2SSettings.FormNoFocus And m.Msg = WM_MOUSEACTIVATE Then
             m.Result = New IntPtr(MA_NOACTIVATE)
             Return
         End If
         MyBase.WndProc(m)
+    End Sub
+
+    Private Sub CaptureUpdateRegion()
+        Dim hrgn As IntPtr = CreateRectRgn(0, 0, 0, 0)
+        If hrgn = IntPtr.Zero Then Return
+        Try
+            If GetUpdateRgn(Me.Handle, hrgn, False) > 1 Then
+                If pendingUpdateRegion IsNot Nothing Then pendingUpdateRegion.Dispose()
+                pendingUpdateRegion = Region.FromHrgn(hrgn)
+            End If
+        Finally
+            DeleteObject(hrgn)
+        End Try
+    End Sub
+
+    Private Sub ReleasePaintRegion()
+        If currentPaintRegion IsNot Nothing Then
+            currentPaintRegion.Dispose()
+            currentPaintRegion = Nothing
+        End If
     End Sub
 #End Region 'Properties
 
@@ -324,18 +358,25 @@ Public Class formBackglass
             LoadB2SData()
             B2SScreen.ReadB2SSettingsFromFile()
         Catch ex As Exception
+#If B2S = "DLL" Then
+            ' Server.vb catches this, shows the same startup error and closes the
+            ' backglass cleanly (a Stop statement here breaks into a debugger).
+            Throw
+#Else
             If B2SSettings.ShowStartupError Then
                 MessageBox.Show(ex.Message, My.Resources.AppTitle, Windows.Forms.MessageBoxButtons.OK, Windows.Forms.MessageBoxIcon.Error)
             End If
-#If B2S = "DLL" Then
-            Stop
-#Else
             End
 #End If
         End Try
         ' initialize screen settings
 
         InitB2SScreen()
+
+        ' Dynamic front lights must be active before untriggered motion paths start
+        ' during ResizeSomeImages; otherwise an initially-on light misses the first
+        ' two seconds of a moving snippet while normal startup lights are delayed.
+        ShowStartupDynamicFrontLights()
 
         ' resize images
         ResizeSomeImages()
@@ -553,12 +594,9 @@ Public Class formBackglass
             Next
         Next
         staticPhysicsImages.Dispose()
+        ReleaseRenderCaches()
         sparseImageTiles.Clear()
         denseImages.Clear()
-        If behindCanvasCacheImage IsNot Nothing Then
-            behindCanvasCacheImage.Dispose()
-            behindCanvasCacheImage = Nothing
-        End If
 
         ' stop all animations
         StopAllAnimations()
@@ -625,7 +663,17 @@ Public Class formBackglass
 
             Try
             ' A repaint owns its clip region; release its native handle promptly.
-            Using clip As New Region(e.ClipRectangle)
+            ReleasePaintRegion()
+            If pendingUpdateRegion IsNot Nothing Then
+                If B2SData.UnifiedLayerDeck Then
+                    currentPaintRegion = pendingUpdateRegion
+                    currentPaintRegion.Intersect(e.ClipRectangle)
+                Else
+                    pendingUpdateRegion.Dispose()
+                End If
+                pendingUpdateRegion = Nothing
+            End If
+            Using clip As Region = If(currentPaintRegion IsNot Nothing, currentPaintRegion.Clone(), New Region(e.ClipRectangle))
             For Each ledarea As KeyValuePair(Of String, B2SData.LEDAreaInfo) In B2SData.LEDAreas
                 If Not ledarea.Value.IsOnDMD Then
                     clip.Exclude(ledarea.Value.Rect)
@@ -634,61 +682,43 @@ Public Class formBackglass
             e.Graphics.SetClip(clip, If(b2sProTransparentCanvasBacking.HasValue, Drawing2D.CombineMode.Intersect, Drawing2D.CombineMode.Replace))
             End Using
 
-            ' Draw behind-canvas snippets first. The stationary backglass is then
-            ' composited over them, so its alpha masks the already-rotated artwork
-            ' instead of a baked mask rotating with the artwork.
-            If B2SData.Illuminations.Count > 0 Then
-                For Each illu As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
-                    If illu.Value.BehindCanvas Then DrawImage(e, illu.Value, True)
-                Next
-            End If
+            Dim deck As Generic.List(Of B2SPictureBox) = OrderedIlluminationDeck()
+            Dim canvasPosition As Integer = Math.Max(0, Math.Min(deck.Count, B2SData.CanvasLayerPosition))
 
-            ' draw background image
-            e.Graphics.DrawImage(Me.BackgroundImage, 0, 0)
-
-            ' draw all visible and necessary images
-            If B2SData.Illuminations.Count > 0 Then
-
-                If Not B2SData.UseZOrder Then
-
-                    ' draw all standard images
-                    For Each illu As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
-                        DrawImage(e, illu.Value)
-                    Next
-
+            ' The same normal image stack is used on both sides. The canvas is
+            ' only the fixed card inserted at the saved position.
+            ' 3D reel displays: the strips between their digits get the window
+            ' overlay at the score's place in the deck (none: unchanged paint).
+            Dim reelGaps As Generic.List(Of ReelGapOverlay) = If(B2SData.UnifiedLayerDeck, ReelGapOverlay.Collect(Me), Nothing)
+            Dim hasReelGaps As Boolean = reelGaps IsNot Nothing AndAlso reelGaps.Count > 0
+            If B2SData.UnifiedLayerDeck Then
+                If hasReelGaps Then
+                    DrawDeckSegmentWithReelGaps(e, deck.Where(Function(image) image.ZOrder <= B2SData.CanvasLayerPosition).ToList(),
+                                                reelGaps.Where(Function(gap) gap.ZOrder <= B2SData.CanvasLayerPosition))
                 Else
-
-                    ' first of all draw all standard images
-                    For Each illu As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
-                        If illu.Value.ZOrder = 0 Then
-                            DrawImage(e, illu.Value)
-                        End If
-                    Next
-                    ' now draw zorderd images
-                    For Each illus As KeyValuePair(Of Integer, B2SPictureBox()) In B2SData.ZOrderImages
-                        'For Each illu As B2SPictureBox In illus.Value
-                        '    DrawImage(e, illu)
-                        'Next
-                        For i As Integer = 0 To illus.Value.Length - 1
-                            DrawImage(e, illus.Value(i))
-                        Next
-                    Next
-
+                    DrawIlluminationDeckSegmentCached(e, deck.Where(Function(image) image.ZOrder <= B2SData.CanvasLayerPosition))
                 End If
-
+            Else
+                DrawIlluminationDeckSegment(e, deck.Take(canvasPosition))
+            End If
+            e.Graphics.DrawImage(Me.BackgroundImage, 0, 0)
+            If B2SData.UnifiedLayerDeck Then
+                If hasReelGaps Then
+                    DrawDeckSegmentWithReelGaps(e, deck.Where(Function(image) image.ZOrder > B2SData.CanvasLayerPosition).ToList(),
+                                                reelGaps.Where(Function(gap) gap.ZOrder > B2SData.CanvasLayerPosition))
+                Else
+                    DrawIlluminationDeckSegmentCached(e, deck.Where(Function(image) image.ZOrder > B2SData.CanvasLayerPosition))
+                End If
+            Else
+                DrawIlluminationDeckSegment(e, deck.Skip(canvasPosition))
             End If
 
             ' Score displays are child controls over the custom-painted canvas.
             ' Repaint them immediately after a full-screen animation frame so a
             ' pending parent redraw cannot temporarily erase their segments.
-            For Each leddisplay As KeyValuePair(Of String, Dream7Display) In B2SData.LEDDisplays
-                If leddisplay.Value.Parent Is Me AndAlso leddisplay.Value.Visible AndAlso
-                   e.ClipRectangle.IntersectsWith(leddisplay.Value.Bounds) Then
-                    leddisplay.Value.BringToFront()
-                    leddisplay.Value.Invalidate()
-                    leddisplay.Value.Update()
-                End If
-            Next
+            ' B2S Pro files only; legacy files keep the original 3.0.11 paint.
+            ReleasePaintRegion()
+            If B2SData.UnifiedLayerDeck Then RepaintScoreControls(e.ClipRectangle)
 
             lastPaintError = Nothing
             Catch ex As Exception
@@ -696,55 +726,352 @@ Public Class formBackglass
                     lastPaintError = ex.Message
                     Diagnostics.Trace.TraceError("B2S backglass paint failed: " & ex.ToString())
                 End If
+            Finally
+                ' Never leave a paint's update region behind after an exception.
+                ReleasePaintRegion()
             End Try
 
         End If
     End Sub
 
-    Private Sub DrawCachedBehindCanvasImage(e As PaintEventArgs, picbox As B2SPictureBox)
-        If picbox Is Nothing OrElse picbox.IsDisposed OrElse Not picbox.Visible OrElse
-           picbox.BackgroundImage Is Nothing OrElse
-           Not e.ClipRectangle.IntersectsWith(Rectangle.Round(picbox.RectangleF)) Then Return
+    Private Function OrderedIlluminationDeck() As Generic.List(Of B2SPictureBox)
+        Dim result As New Generic.List(Of B2SPictureBox)()
+        Dim added As New Generic.HashSet(Of B2SPictureBox)()
 
-        Dim bounds As Rectangle = Rectangle.Round(picbox.RectangleF)
-        If bounds.Width <= 0 OrElse bounds.Height <= 0 Then Return
-
-        ' Compose the rotating artwork with the canvas patch first. Drawing the
-        ' result at its real Z-order keeps lower animation layers underneath it,
-        ' while the canvas alpha still masks artwork that is behind the glass.
-        Dim cacheIsCurrent As Boolean = (behindCanvasCacheImage IsNot Nothing AndAlso
-                                         behindCanvasCachePictureBox Is picbox AndAlso
-                                         behindCanvasCacheBounds = bounds AndAlso
-                                         behindCanvasCacheAngle = picbox.VisualRotationAngle)
-        If Not cacheIsCurrent Then
-            If behindCanvasCacheImage IsNot Nothing Then behindCanvasCacheImage.Dispose()
-            behindCanvasCacheImage = New Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb)
-            behindCanvasCachePictureBox = picbox
-            behindCanvasCacheBackground = Nothing
-            behindCanvasCacheBounds = bounds
-            behindCanvasCacheAngle = picbox.VisualRotationAngle
-
-            Using graphics As Graphics = Graphics.FromImage(behindCanvasCacheImage)
-                graphics.Clear(Color.Transparent)
-                graphics.SmoothingMode = Drawing2D.SmoothingMode.HighSpeed
-                graphics.InterpolationMode = Drawing2D.InterpolationMode.Bilinear
-                graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighSpeed
-
-                If picbox.NativeRotation OrElse picbox.MotionPathRollEnabled Then
-                    Dim localRect As New RectangleF(0, 0, bounds.Width, bounds.Height)
-                    Dim destination As PointF() = If(picbox.MotionPathRollEnabled AndAlso Not picbox.NativeRotation,
-                                                     BallRollDestinationPoints(localRect, picbox.VisualRotationAngle),
-                                                     RotationDestinationPoints(localRect, picbox.VisualRotationAngle))
-                    graphics.DrawImage(picbox.BackgroundImage, destination,
-                                       New RectangleF(0, 0, picbox.BackgroundImage.Width, picbox.BackgroundImage.Height),
-                                       GraphicsUnit.Pixel)
-                Else
-                    graphics.DrawImage(picbox.BackgroundImage, New Rectangle(0, 0, bounds.Width, bounds.Height))
-                End If
-            End Using
+        If Not B2SData.UseZOrder Then
+            For Each entry As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
+                If entry.Value IsNot Nothing AndAlso added.Add(entry.Value) Then result.Add(entry.Value)
+            Next
+            Return result
         End If
-        e.Graphics.DrawImageUnscaled(behindCanvasCacheImage, bounds.Location)
+
+        For Each entry As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
+            If entry.Value IsNot Nothing AndAlso entry.Value.ZOrder = 0 AndAlso added.Add(entry.Value) Then result.Add(entry.Value)
+        Next
+        For Each ordered As KeyValuePair(Of Integer, B2SPictureBox()) In B2SData.ZOrderImages
+            For Each image As B2SPictureBox In ordered.Value
+                If image IsNot Nothing AndAlso added.Add(image) Then result.Add(image)
+            Next
+        Next
+        Return result
+    End Function
+
+    Private Sub RepaintScoreControls(ByVal clipRectangle As Rectangle)
+        For Each display As KeyValuePair(Of String, Dream7Display) In B2SData.LEDDisplays
+            If display.Value.Parent Is Me AndAlso display.Value.Visible AndAlso clipRectangle.IntersectsWith(display.Value.Bounds) Then
+                display.Value.Invalidate()
+                display.Value.Update()
+            End If
+        Next
+        For Each led As KeyValuePair(Of String, B2SLEDBox) In B2SData.LEDs
+            If led.Value.Parent Is Me AndAlso led.Value.Visible AndAlso clipRectangle.IntersectsWith(led.Value.Bounds) Then
+                led.Value.Invalidate()
+                led.Value.Update()
+            End If
+        Next
+        For Each reel As KeyValuePair(Of String, B2SReelBox) In B2SData.Reels
+            If reel.Value.Parent Is Me AndAlso reel.Value.Visible AndAlso clipRectangle.IntersectsWith(reel.Value.Bounds) Then
+                reel.Value.Invalidate()
+                reel.Value.Update()
+            End If
+        Next
     End Sub
+
+    Private Sub DrawUnifiedLayersAboveScore(ByVal scoreControl As Control, ByVal scoreZOrder As Integer, ByVal e As PaintEventArgs)
+        ' Scores on the DMD window use the DMD deck and the DMD image.
+        If formDMD IsNot Nothing AndAlso scoreControl IsNot Nothing AndAlso scoreControl.Parent Is formDMD Then
+            formDMD.DrawUnifiedLayersAboveScore(scoreControl, scoreZOrder, e)
+            Return
+        End If
+        If Not B2SData.UnifiedLayerDeck OrElse scoreControl Is Nothing OrElse scoreControl.Parent IsNot Me OrElse Me.BackgroundImage Is Nothing Then Return
+        Dim state As Drawing2D.GraphicsState = e.Graphics.Save()
+        Try
+            e.Graphics.CompositingMode = Drawing2D.CompositingMode.SourceOver
+            e.Graphics.ResetTransform()
+            e.Graphics.TranslateTransform(-scoreControl.Left, -scoreControl.Top)
+            e.Graphics.SetClip(scoreControl.Bounds, Drawing2D.CombineMode.Replace)
+            Using overlayArgs As New PaintEventArgs(e.Graphics, scoreControl.Bounds)
+                Dim deck As Generic.List(Of B2SPictureBox) = OrderedIlluminationDeck()
+                Dim canvasRank As Integer = Math.Max(0, B2SData.CanvasLayerPosition)
+                DrawIlluminationDeckSegment(overlayArgs, deck.Where(Function(image) image.ZOrder > scoreZOrder AndAlso image.ZOrder <= canvasRank))
+                If scoreZOrder <= canvasRank Then e.Graphics.DrawImage(Me.BackgroundImage, 0, 0)
+                DrawIlluminationDeckSegment(overlayArgs, deck.Where(Function(image) image.ZOrder > Math.Max(scoreZOrder, canvasRank)))
+            End Using
+        Finally
+            e.Graphics.Restore(state)
+        End Try
+    End Sub
+
+    ' B2S Pro "Digits only" reel: everything behind the score, painted into its
+    ' window before the see-through digit (the mirror of DrawUnifiedLayersAboveScore).
+    Private Sub DrawUnifiedLayersBelowScore(ByVal scoreControl As Control, ByVal scoreZOrder As Integer, ByVal e As PaintEventArgs)
+        If formDMD IsNot Nothing AndAlso scoreControl IsNot Nothing AndAlso scoreControl.Parent Is formDMD Then
+            formDMD.DrawUnifiedLayersBelowScore(scoreControl, scoreZOrder, e)
+            Return
+        End If
+        If Not B2SData.UnifiedLayerDeck OrElse scoreControl Is Nothing OrElse scoreControl.Parent IsNot Me OrElse Me.BackgroundImage Is Nothing Then Return
+        Dim state As Drawing2D.GraphicsState = e.Graphics.Save()
+        Try
+            e.Graphics.CompositingMode = Drawing2D.CompositingMode.SourceOver
+            e.Graphics.ResetTransform()
+            e.Graphics.TranslateTransform(-scoreControl.Left, -scoreControl.Top)
+            e.Graphics.SetClip(scoreControl.Bounds, Drawing2D.CombineMode.Replace)
+            If b2sProTransparentCanvasBacking.HasValue Then
+                Using backingBrush As New SolidBrush(b2sProTransparentCanvasBacking.Value)
+                    e.Graphics.FillRectangle(backingBrush, scoreControl.Bounds)
+                End Using
+            End If
+            Using underlayArgs As New PaintEventArgs(e.Graphics, scoreControl.Bounds)
+                Dim deck As Generic.List(Of B2SPictureBox) = OrderedIlluminationDeck()
+                Dim canvasRank As Integer = Math.Max(0, B2SData.CanvasLayerPosition)
+                DrawIlluminationDeckSegment(underlayArgs, deck.Where(Function(image) image.ZOrder < scoreZOrder AndAlso image.ZOrder <= canvasRank))
+                If scoreZOrder > canvasRank Then e.Graphics.DrawImage(Me.BackgroundImage, 0, 0)
+                DrawIlluminationDeckSegment(underlayArgs, deck.Where(Function(image) image.ZOrder > canvasRank AndAlso image.ZOrder < scoreZOrder))
+            End Using
+        Finally
+            e.Graphics.Restore(state)
+        End Try
+    End Sub
+
+    Private Sub ApplyUnifiedScoreControlOrder()
+        If Not B2SData.UnifiedLayerDeck Then Return
+        Dim controls As New Generic.List(Of Control)()
+        For Each display As Dream7Display In B2SData.LEDDisplays.Values
+            If display.Parent Is Me Then controls.Add(display)
+        Next
+        For Each led As B2SLEDBox In B2SData.LEDs.Values
+            If led.Parent Is Me Then controls.Add(led)
+        Next
+        For Each reel As B2SReelBox In B2SData.Reels.Values
+            If reel.Parent Is Me Then controls.Add(reel)
+        Next
+        controls.Sort(Function(left, right) UnifiedScoreZOrder(left).CompareTo(UnifiedScoreZOrder(right)))
+        For Each control As Control In controls
+            control.BringToFront()
+        Next
+    End Sub
+
+    Private Function UnifiedScoreZOrder(ByVal control As Control) As Integer
+        If TypeOf control Is Dream7Display Then Return DirectCast(control, Dream7Display).UnifiedLayerZOrder
+        If TypeOf control Is B2SLEDBox Then Return DirectCast(control, B2SLEDBox).UnifiedLayerZOrder
+        If TypeOf control Is B2SReelBox Then Return DirectCast(control, B2SReelBox).UnifiedLayerZOrder
+        Return 0
+    End Function
+
+    Private Sub DrawIlluminationDeckSegment(ByVal e As PaintEventArgs,
+                                            ByVal items As IEnumerable(Of B2SPictureBox))
+        ' Preserve the proven front renderer exactly on both sides of the canvas.
+        For Each image As B2SPictureBox In items
+            If image.DynamicFrontLighting AndAlso image.DynamicFrontShowLight AndAlso
+               Not image.SeparateLightLayer AndAlso Not image.IsImageSnippit Then
+                DrawImage(e, image, True)
+            End If
+        Next
+        For Each image As B2SPictureBox In items
+            DrawImage(e, image)
+        Next
+    End Sub
+
+    ' B2S Pro files: consecutive still snippets are composed once into one
+    ' picture and reused, so a rotating snippet below them does not redraw each
+    ' one every frame. The picture is rebuilt whenever any of them changes
+    ' (visibility, image, position, ROM state); a run that keeps changing is
+    ' drawn directly instead.
+    Private NotInheritable Class StaticRunCache
+        Public Key As Object()
+        Public Image As Bitmap
+        Public Bounds As Rectangle
+    End Class
+    Private NotInheritable Class StaticRunState
+        Public ReadOnly Variants As New Generic.List(Of StaticRunCache)()
+        Public ReadOnly BuildTimes As New Generic.Queue(Of Long)()
+        Public BypassUntil As Long
+    End Class
+    Private ReadOnly staticRunStates As New Generic.Dictionary(Of String, StaticRunState)()
+    Private ReadOnly staticRunClock As Diagnostics.Stopwatch = Diagnostics.Stopwatch.StartNew()
+
+    Private Shared Function IsStaticRunCandidate(ByVal picbox As B2SPictureBox) As Boolean
+        Return picbox IsNot Nothing AndAlso picbox.IsImageSnippit AndAlso Not picbox.NativeRotation AndAlso
+               Not picbox.MotionPathRollEnabled AndAlso Not picbox.IsMotionPathSourceSeparate AndAlso
+               Not picbox.HasSparseAnimationFrame AndAlso picbox.PhysicsSelectionMaskAlpha Is Nothing AndAlso
+               Not picbox.DynamicFrontLighting AndAlso Not B2SData.HasPhysicsBalls AndAlso Not picbox.HasPathAnim AndAlso
+               Not picbox.IsPathMagnetRider
+    End Function
+
+    ' The same visibility rules DrawImage applies, without the repaint-area test.
+    Private Function WouldDrawIgnoringClip(ByVal picbox As B2SPictureBox) As Boolean
+        Dim drawme As Boolean = Not B2SSettings.AllOut AndAlso Not picbox.IsDisposed AndAlso picbox.Visible AndAlso
+                                Not PicturePaintBounds(picbox).IsEmpty
+        If drawme AndAlso picbox.RomID <> 0 AndAlso Not picbox.SetThruAnimation Then
+            drawme = (picbox.RomID <> TopRomID OrElse picbox.RomIDType <> TopRomIDType OrElse picbox.RomInverted <> TopRomInverted) AndAlso (picbox.RomID <> SecondRomID OrElse picbox.RomIDType <> SecondRomIDType OrElse picbox.RomInverted <> SecondRomInverted)
+        End If
+        If drawme AndAlso B2SData.DualBackglass Then
+            drawme = (picbox.DualMode = B2SData.eDualMode.Both OrElse picbox.DualMode = B2SSettings.CurrentDualMode)
+        End If
+        Return drawme
+    End Function
+
+    ' One deck segment with the reel gap overlays inserted at their scores'
+    ' places: the items up to each gap's rank, the gap, then the rest. The
+    ' dynamic front-light pass still covers the whole segment first.
+    Private Sub DrawDeckSegmentWithReelGaps(ByVal e As PaintEventArgs,
+                                            ByVal items As Generic.List(Of B2SPictureBox),
+                                            ByVal gaps As IEnumerable(Of ReelGapOverlay))
+        Dim gapList As New Generic.List(Of ReelGapOverlay)(gaps)
+        If gapList.Count = 0 Then
+            DrawIlluminationDeckSegmentCached(e, items)
+            Return
+        End If
+        For Each image As B2SPictureBox In items
+            If image.DynamicFrontLighting AndAlso image.DynamicFrontShowLight AndAlso
+               Not image.SeparateLightLayer AndAlso Not image.IsImageSnippit Then
+                DrawImage(e, image, True)
+            End If
+        Next
+        Dim start As Integer = 0
+        For Each gap As ReelGapOverlay In gapList
+            Dim finish As Integer = start
+            While finish < items.Count AndAlso items(finish).ZOrder <= gap.ZOrder
+                finish += 1
+            End While
+            DrawIlluminationDeckSegmentCached(e, items.GetRange(start, finish - start), False)
+            gap.Draw(e.Graphics)
+            start = finish
+        Next
+        DrawIlluminationDeckSegmentCached(e, items.GetRange(start, items.Count - start), False)
+    End Sub
+
+    Private Sub DrawIlluminationDeckSegmentCached(ByVal e As PaintEventArgs,
+                                                  ByVal items As IEnumerable(Of B2SPictureBox),
+                                                  Optional ByVal frontLightPass As Boolean = True)
+        Dim list As New Generic.List(Of B2SPictureBox)(items)
+        If frontLightPass Then
+            For Each image As B2SPictureBox In list
+                If image.DynamicFrontLighting AndAlso image.DynamicFrontShowLight AndAlso
+                   Not image.SeparateLightLayer AndAlso Not image.IsImageSnippit Then
+                    DrawImage(e, image, True)
+                End If
+            Next
+        End If
+        Dim index As Integer = 0
+        While index < list.Count
+            Dim runEnd As Integer = index
+            While runEnd < list.Count AndAlso IsStaticRunCandidate(list(runEnd))
+                runEnd += 1
+            End While
+            If runEnd - index >= 2 Then
+                DrawStaticRun(e, list.GetRange(index, runEnd - index))
+                index = runEnd
+            Else
+                DrawImage(e, list(index))
+                index += 1
+            End If
+        End While
+    End Sub
+
+    Private Sub DrawStaticRun(ByVal e As PaintEventArgs, ByVal run As Generic.List(Of B2SPictureBox))
+        Dim runId As String = run(0).Name & "+" & run.Count.ToString()
+        Dim state As StaticRunState = Nothing
+        If Not staticRunStates.TryGetValue(runId, state) Then
+            state = New StaticRunState()
+            staticRunStates(runId) = state
+        End If
+        Dim now As Long = staticRunClock.ElapsedMilliseconds
+        If now < state.BypassUntil Then
+            For Each picbox As B2SPictureBox In run
+                DrawImage(e, picbox)
+            Next
+            Return
+        End If
+
+        Dim key As New Generic.List(Of Object)()
+        key.Add(Me.ClientSize) : key.Add(B2SData.IsOffImageVisible) : key.Add(B2SScreen.BackglassCutOff) : key.Add(e.Graphics.DpiX)
+        Dim bounds As Rectangle = Rectangle.Empty
+        For Each picbox As B2SPictureBox In run
+            Dim drawme As Boolean = WouldDrawIgnoringClip(picbox)
+            key.Add(picbox) : key.Add(drawme) : key.Add(picbox.BackgroundImage) : key.Add(picbox.OffImage)
+            key.Add(picbox.RectangleF) : key.Add(picbox.VisualArtworkBounds)
+            If drawme Then bounds = If(bounds.IsEmpty, PicturePaintBounds(picbox), Rectangle.Union(bounds, PicturePaintBounds(picbox)))
+        Next
+        Dim keyArray As Object() = key.ToArray()
+
+        Dim hit As StaticRunCache = Nothing
+        For Each cached As StaticRunCache In state.Variants
+            If cached.Key.Length <> keyArray.Length Then Continue For
+            Dim same As Boolean = True
+            For k As Integer = 0 To keyArray.Length - 1
+                If Not Object.Equals(cached.Key(k), keyArray(k)) Then
+                    same = False
+                    Exit For
+                End If
+            Next
+            If same Then
+                hit = cached
+                Exit For
+            End If
+        Next
+
+        If hit Is Nothing Then
+            ' A run that keeps changing (moving or rapidly switching snippets)
+            ' gains nothing from a cache; draw it directly for a while.
+            state.BuildTimes.Enqueue(now)
+            While state.BuildTimes.Count > 0 AndAlso now - state.BuildTimes.Peek() > 2000
+                state.BuildTimes.Dequeue()
+            End While
+            If state.BuildTimes.Count > 6 Then
+                state.BypassUntil = now + 5000
+                state.BuildTimes.Clear()
+                For Each cached As StaticRunCache In state.Variants
+                    If cached.Image IsNot Nothing Then cached.Image.Dispose()
+                Next
+                state.Variants.Clear()
+                For Each picbox As B2SPictureBox In run
+                    DrawImage(e, picbox)
+                Next
+                Return
+            End If
+
+            hit = New StaticRunCache() With {.Key = keyArray, .Bounds = bounds}
+            If Not bounds.IsEmpty Then
+                hit.Image = New Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb)
+                hit.Image.SetResolution(e.Graphics.DpiX, e.Graphics.DpiY)
+                Dim savedRegion As Region = currentPaintRegion
+                currentPaintRegion = Nothing
+                Try
+                    Using g As Graphics = Graphics.FromImage(hit.Image)
+                        g.Clear(Color.Transparent)
+                        g.PageUnit = GraphicsUnit.Pixel
+                        g.SmoothingMode = e.Graphics.SmoothingMode
+                        g.TranslateTransform(-bounds.X, -bounds.Y)
+                        Using runArgs As New PaintEventArgs(g, bounds)
+                            For Each picbox As B2SPictureBox In run
+                                DrawImage(runArgs, picbox)
+                            Next
+                        End Using
+                    End Using
+                Finally
+                    currentPaintRegion = savedRegion
+                End Try
+            End If
+            state.Variants.Insert(0, hit)
+            While state.Variants.Count > 4
+                Dim oldest As StaticRunCache = state.Variants(state.Variants.Count - 1)
+                If oldest.Image IsNot Nothing Then oldest.Image.Dispose()
+                state.Variants.RemoveAt(state.Variants.Count - 1)
+            End While
+        End If
+
+        If hit.Image Is Nothing Then Return
+        Dim area As Rectangle = Rectangle.Intersect(hit.Bounds, e.ClipRectangle)
+        If area.IsEmpty OrElse (currentPaintRegion IsNot Nothing AndAlso Not currentPaintRegion.IsVisible(area)) Then Return
+        Dim graphicsState As Drawing2D.GraphicsState = e.Graphics.Save()
+        e.Graphics.InterpolationMode = Drawing2D.InterpolationMode.NearestNeighbor
+        e.Graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.Half
+        e.Graphics.CompositingMode = Drawing2D.CompositingMode.SourceOver
+        e.Graphics.DrawImage(hit.Image, area, area.X - hit.Bounds.X, area.Y - hit.Bounds.Y, area.Width, area.Height, GraphicsUnit.Pixel)
+        e.Graphics.Restore(graphicsState)
+    End Sub
+
     Protected Overrides Sub OnPaintBackground(e As System.Windows.Forms.PaintEventArgs)
 
         ' maybe no background painting here
@@ -754,16 +1081,28 @@ Public Class formBackglass
 
     End Sub
 
-    Private Sub DrawImage(e As System.Windows.Forms.PaintEventArgs, picbox As B2SPictureBox, Optional ByVal drawingBehindCanvas As Boolean = False)
+    Private Sub DrawImage(e As System.Windows.Forms.PaintEventArgs, picbox As B2SPictureBox,
+                          Optional ByVal drawingDynamicFrontBase As Boolean = False)
 
         If picbox IsNot Nothing Then
 
-            DrawPersistentMotionPathSource(e, picbox, drawingBehindCanvas)
+            DrawPersistentMotionPathSource(e, picbox)
 
             Dim paintBounds As Rectangle = PicturePaintBounds(picbox)
-            Dim drawme As Boolean = (picbox.BehindCanvas = drawingBehindCanvas AndAlso Not B2SSettings.AllOut AndAlso picbox IsNot Nothing AndAlso Not picbox.IsDisposed AndAlso picbox.Visible AndAlso e.ClipRectangle.IntersectsWith(paintBounds))
+            Dim drawme As Boolean = (Not B2SSettings.AllOut AndAlso picbox IsNot Nothing AndAlso Not picbox.IsDisposed AndAlso picbox.Visible AndAlso e.ClipRectangle.IntersectsWith(paintBounds) AndAlso (currentPaintRegion Is Nothing OrElse currentPaintRegion.IsVisible(paintBounds)))
+            Dim snippetCutOffState As Drawing2D.GraphicsState = Nothing
             If drawme AndAlso B2SScreen.BackglassCutOff <> Nothing Then
-                drawme = Not B2SScreen.BackglassCutOff.IntersectsWith(paintBounds)
+                ' Only backglasses from the current Designer (UnifiedLayerDeck) clip
+                ' snippets at the grill; legacy files keep the 3.0.11 all-or-nothing check.
+                If picbox.IsImageSnippit AndAlso B2SData.UnifiedLayerDeck Then
+                    ' A transparent snippet margin may overlap the grill even when
+                    ' its artwork does not. Clip that margin at the grill boundary;
+                    ' do not suppress the complete snippet.
+                    snippetCutOffState = e.Graphics.Save()
+                    e.Graphics.ExcludeClip(B2SScreen.BackglassCutOff)
+                Else
+                    drawme = Not B2SScreen.BackglassCutOff.IntersectsWith(paintBounds)
+                End If
             End If
             If drawme AndAlso picbox.RomID <> 0 AndAlso Not picbox.SetThruAnimation Then
                 drawme = (picbox.RomID <> TopRomID OrElse picbox.RomIDType <> TopRomIDType OrElse picbox.RomInverted <> TopRomInverted) AndAlso (picbox.RomID <> SecondRomID OrElse picbox.RomIDType <> SecondRomIDType OrElse picbox.RomInverted <> SecondRomInverted)
@@ -783,6 +1122,43 @@ Public Class formBackglass
             End If
 
             If drawme Then
+                If drawingDynamicFrontBase Then
+                    If picbox.BackgroundImage IsNot Nothing Then
+                        Dim tiles As Generic.List(Of SparseImageTile) = GetSparseImageTiles(picbox.BackgroundImage)
+                        If tiles Is Nothing Then
+                            e.Graphics.DrawImage(picbox.BackgroundImage, picbox.RectangleF.Location)
+                        Else
+                            For Each tile As SparseImageTile In tiles
+                                e.Graphics.DrawImageUnscaled(tile.Image,
+                                    CInt(picbox.RectangleF.Left) + tile.Offset.X,
+                                    CInt(picbox.RectangleF.Top) + tile.Offset.Y)
+                            Next
+                        End If
+                    End If
+                    If snippetCutOffState IsNot Nothing Then e.Graphics.Restore(snippetCutOffState)
+                    Return
+                End If
+                If picbox.DynamicFrontLighting AndAlso picbox.DynamicFrontLightField IsNot Nothing AndAlso Not picbox.IsImageSnippit Then
+                    If picbox.SeparateLightLayer AndAlso picbox.BackgroundImage IsNot Nothing Then
+                        Dim tiles As Generic.List(Of SparseImageTile) = GetSparseImageTiles(picbox.BackgroundImage)
+                        If tiles Is Nothing Then
+                            e.Graphics.DrawImage(picbox.BackgroundImage, picbox.RectangleF.Location)
+                        Else
+                            For Each tile As SparseImageTile In tiles
+                                e.Graphics.DrawImageUnscaled(tile.Image,
+                                    CInt(picbox.RectangleF.Left) + tile.Offset.X,
+                                    CInt(picbox.RectangleF.Top) + tile.Offset.Y)
+                            Next
+                        End If
+                    End If
+                    DrawDynamicFrontLight(e.Graphics, picbox)
+                    Return
+                End If
+                If picbox.HasSparseAnimationFrame Then
+                    DrawSparseInfinityFrame(e.Graphics, picbox, e.ClipRectangle)
+                    If snippetCutOffState IsNot Nothing Then e.Graphics.Restore(snippetCutOffState)
+                    Return
+                End If
                 Dim drawImage As Image = picbox.BackgroundImage
                 If B2SData.OnAndOffImage Then
                     If B2SData.IsOffImageVisible AndAlso picbox.OffImage IsNot Nothing Then
@@ -794,49 +1170,33 @@ Public Class formBackglass
                     Using frame As Bitmap = CreatePhysicsMaskedFrame(picbox, drawImage, frameBounds)
                         e.Graphics.DrawImageUnscaled(frame, frameBounds.Location)
                     End Using
+                ElseIf drawImage IsNot Nothing AndAlso picbox.NativeRotation AndAlso UsesSharedRotationFrame(picbox) Then
+                    DrawSharedRotationFrame(e, picbox, drawImage)
                 ElseIf drawImage IsNot Nothing AndAlso (picbox.NativeRotation OrElse picbox.MotionPathRollEnabled) Then
-                    Dim directFrameDraw As Boolean = (picbox.NativeRotation AndAlso Not picbox.MotionPathRollEnabled AndAlso picbox.NativeRotationFramePlayback AndAlso
-                        drawImage.Width = CInt(picbox.RectangleF.Width) AndAlso
-                        drawImage.Height = CInt(picbox.RectangleF.Height))
-                    If drawingBehindCanvas Then
-                        DrawCachedBehindCanvasImage(e, picbox)
-                    ElseIf picbox.NativeRotation AndAlso Not picbox.MotionPathRollEnabled AndAlso Not picbox.PivotRotation AndAlso picbox.NativeRotationFramePlayback AndAlso
-                           drawImage.Width = CInt(picbox.RectangleF.Width) AndAlso
-                           drawImage.Height = CInt(picbox.RectangleF.Height) Then
-                        ' Cached frames are already rotated and sized. Avoid the
-                        ' general three-point GDI+ transform path, which is very
-                        ' expensive for large alpha images even at zero degrees.
-                        e.Graphics.DrawImageUnscaled(drawImage,
-                            CInt(picbox.RectangleF.Left),
-                            CInt(picbox.RectangleF.Top))
-                    Else
-                        Dim state As Drawing2D.GraphicsState = e.Graphics.Save()
-                        e.Graphics.SmoothingMode = Drawing2D.SmoothingMode.HighSpeed
-                        e.Graphics.InterpolationMode = Drawing2D.InterpolationMode.Bilinear
-                        e.Graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighSpeed
-                        Dim pivotX As Single = If(picbox.NativeRotation, picbox.RotationPivotX, 0.5F)
-                        Dim pivotY As Single = If(picbox.NativeRotation, picbox.RotationPivotY, 0.5F)
-                        Dim visualBounds As RectangleF = picbox.VisualArtworkBounds
-                        Dim destination As PointF() = If(picbox.PivotRotation AndAlso picbox.PivotAutomaticOscillation,
-                                                         AutomaticPivotDestinationPoints(picbox, visualBounds),
-                                                         If(picbox.MotionPathRollEnabled AndAlso Not picbox.NativeRotation,
-                                                            BallRollDestinationPoints(visualBounds, picbox.VisualRotationAngle),
-                                                            RotationDestinationPoints(visualBounds, picbox.VisualRotationAngle, pivotX, pivotY)))
-                        e.Graphics.DrawImage(drawImage, destination,
-                                             New RectangleF(0, 0, drawImage.Width, drawImage.Height),
-                                             GraphicsUnit.Pixel)
-                        e.Graphics.Restore(state)
-                    End If
-                ElseIf drawImage IsNot Nothing AndAlso picbox.HasFullResolutionSnippet Then
                     Dim state As Drawing2D.GraphicsState = e.Graphics.Save()
-                    e.Graphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
-                    e.Graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
-                    e.Graphics.DrawImage(drawImage, picbox.VisualArtworkBounds)
+                    e.Graphics.SmoothingMode = Drawing2D.SmoothingMode.HighSpeed
+                    e.Graphics.InterpolationMode = Drawing2D.InterpolationMode.Bilinear
+                    e.Graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighSpeed
+                    Dim visualBounds As RectangleF = picbox.VisualArtworkBounds
+                    Dim destination As PointF() = If(picbox.NativeRotation,
+                                                     NativeRotationDestinationPoints(picbox, visualBounds),
+                                                     BallRollDestinationPoints(visualBounds, picbox.VisualRotationAngle))
+                    e.Graphics.DrawImage(drawImage, destination,
+                                         New RectangleF(0, 0, drawImage.Width, drawImage.Height),
+                                         GraphicsUnit.Pixel)
                     e.Graphics.Restore(state)
+                ElseIf drawImage IsNot Nothing AndAlso picbox.PathAnimTransformed Then
+                    ' Path Animation snippet turned to follow its path.
+                    DrawTurnedPathSnippet(e.Graphics, picbox, drawImage, PointF.Empty)
+                ElseIf drawImage IsNot Nothing AndAlso picbox.HasFullResolutionSnippet Then
+                    DrawFullResolutionSnippet(e.Graphics, picbox, drawImage)
                 ElseIf drawImage IsNot Nothing AndAlso picbox.PreservePhysicsArtworkAspect Then
                     e.Graphics.DrawImage(drawImage, picbox.VisualArtworkBounds)
                 ElseIf drawImage IsNot Nothing Then
-                    If B2SData.HasPhysicsBalls AndAlso staticPhysicsImages.Draw(e.Graphics, drawImage, picbox.RectangleF.Location) Then Return
+                    If B2SData.HasPhysicsBalls AndAlso staticPhysicsImages.Draw(e.Graphics, drawImage, picbox.RectangleF.Location) Then
+                        If snippetCutOffState IsNot Nothing Then e.Graphics.Restore(snippetCutOffState)
+                        Return
+                    End If
                     Dim tiles As Generic.List(Of SparseImageTile) = GetSparseImageTiles(drawImage)
                     If tiles Is Nothing Then
                         e.Graphics.DrawImage(drawImage, picbox.RectangleF.Location)
@@ -849,10 +1209,620 @@ Public Class formBackglass
                     End If
                 End If
             End If
+            If snippetCutOffState IsNot Nothing Then e.Graphics.Restore(snippetCutOffState)
 
         End If
 
     End Sub
+
+    ' B2S Pro full-resolution snippets keep their source pixels and are shown
+    ' with HighQualityBicubic. Resampling the full-size source on every
+    ' repaint cost ~72 ms per full-canvas overlay, so artwork moved by
+    ' B2SSetPos (Nags) ran at 4-5 frames per second. Resample once per source
+    ' image, size and sub-pixel phase with the same filter, then draw those
+    ' prepared pixels unscaled. Only full-resolution snippets use this path.
+    Private Class ScaledSnippetCacheEntry
+        Public Source As Image
+        Public Size As SizeF
+        Public PhaseX As Single
+        Public PhaseY As Single
+        Public Image As Bitmap
+    End Class
+    Private ReadOnly scaledSnippetCache As New Generic.Dictionary(Of B2SPictureBox, ScaledSnippetCacheEntry())()
+
+    Private Sub DrawFullResolutionSnippet(ByVal target As Graphics, ByVal picbox As B2SPictureBox, ByVal source As Image)
+        Dim bounds As RectangleF = picbox.VisualArtworkBounds
+        If bounds.Width <= 0 OrElse bounds.Height <= 0 Then Return
+        Dim originX As Single = CSng(Math.Floor(bounds.X))
+        Dim originY As Single = CSng(Math.Floor(bounds.Y))
+        Dim phaseX As Single = bounds.X - originX
+        Dim phaseY As Single = bounds.Y - originY
+
+        Dim entries As ScaledSnippetCacheEntry() = Nothing
+        If Not scaledSnippetCache.TryGetValue(picbox, entries) Then
+            entries = New ScaledSnippetCacheEntry(1) {}
+            scaledSnippetCache(picbox) = entries
+        End If
+        Dim slot As Integer = -1
+        For index As Integer = 0 To entries.Length - 1
+            If entries(index) IsNot Nothing AndAlso entries(index).Source Is source Then slot = index : Exit For
+        Next
+        Dim entry As ScaledSnippetCacheEntry = If(slot >= 0, entries(slot), Nothing)
+        If entry Is Nothing OrElse entry.Size <> bounds.Size OrElse entry.PhaseX <> phaseX OrElse entry.PhaseY <> phaseY Then
+            If slot < 0 Then
+                slot = If(entries(0) Is Nothing, 0, 1)
+            End If
+            If entries(slot) IsNot Nothing AndAlso entries(slot).Image IsNot Nothing Then entries(slot).Image.Dispose()
+            Dim width As Integer = Math.Max(1, CInt(Math.Ceiling(phaseX + bounds.Width)))
+            Dim height As Integer = Math.Max(1, CInt(Math.Ceiling(phaseY + bounds.Height)))
+            Dim prepared As New Bitmap(width, height, PixelFormat.Format32bppPArgb)
+            Using g As Graphics = Graphics.FromImage(prepared)
+                g.Clear(Color.Transparent)
+                g.PageUnit = GraphicsUnit.Pixel
+                g.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
+                g.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
+                g.DrawImage(source, New RectangleF(phaseX, phaseY, bounds.Width, bounds.Height))
+            End Using
+            entry = New ScaledSnippetCacheEntry() With {.Source = source, .Size = bounds.Size, .PhaseX = phaseX, .PhaseY = phaseY, .Image = prepared}
+            entries(slot) = entry
+        End If
+
+        Dim state As Drawing2D.GraphicsState = target.Save()
+        target.InterpolationMode = Drawing2D.InterpolationMode.NearestNeighbor
+        target.PixelOffsetMode = Drawing2D.PixelOffsetMode.Half
+        target.DrawImage(entry.Image, New Rectangle(CInt(originX), CInt(originY), entry.Image.Width, entry.Image.Height),
+                         0, 0, entry.Image.Width, entry.Image.Height, GraphicsUnit.Pixel)
+        target.Restore(state)
+    End Sub
+
+    Private Sub DrawDynamicFrontLight(ByVal targetGraphics As Graphics, ByVal light As B2SPictureBox)
+        If targetGraphics Is Nothing OrElse light Is Nothing OrElse light.DynamicFrontLightField Is Nothing Then Return
+        Dim lightBounds As Rectangle = Rectangle.Round(light.RectangleF)
+        If lightBounds.Width <= 0 OrElse lightBounds.Height <= 0 Then Return
+
+        ' B2S Pro: light the snippets from the bottom layer up, and hide each lit
+        ' copy wherever a snippet above it covers it (see DrawDynamicLitPicture).
+        ' Legacy files keep the original order and drawing.
+        Dim covers As Generic.List(Of DynamicLightCover) = Nothing
+        Dim candidates As Generic.IEnumerable(Of B2SPictureBox) = B2SData.Illuminations.Values
+        If B2SData.UnifiedLayerDeck Then
+            covers = DynamicLightCovers(light, lightBounds)
+            candidates = B2SData.Illuminations.Values.OrderBy(Function(item) If(item Is Nothing, 0, item.ZOrder)).ToList()
+        End If
+
+        For Each snippet As B2SPictureBox In candidates
+            If snippet Is Nothing OrElse snippet.IsDisposed OrElse Not snippet.IsImageSnippit OrElse
+               Not snippet.Visible OrElse snippet.BackgroundImage Is Nothing OrElse
+               snippet.ZOrder >= light.ZOrder Then Continue For
+            If light.DynamicFrontTargetSelectionDefined Then
+                If Not light.DynamicFrontTargetSnippetIDs.Any(
+                    Function(targetID) String.Equals(snippet.Name, "PictureBox" & targetID.ToString(), StringComparison.Ordinal)) Then Continue For
+            ElseIf light.DynamicFrontTargetSnippetID > 0 AndAlso
+                   Not String.Equals(snippet.Name, "PictureBox" & light.DynamicFrontTargetSnippetID.ToString(), StringComparison.Ordinal) Then
+                Continue For
+            End If
+            If B2SData.DualBackglass AndAlso snippet.DualMode <> B2SData.eDualMode.Both AndAlso
+               snippet.DualMode <> B2SSettings.CurrentDualMode Then Continue For
+
+            ' A turned Path Animation snippet reaches past its unturned box; light
+            ' the whole area it covers.
+            Dim snippetBounds As Rectangle = DynamicLightSnippetBounds(snippet)
+            Dim overlap As Rectangle = Rectangle.Intersect(lightBounds, snippetBounds)
+            If overlap.Width <= 0 OrElse overlap.Height <= 0 Then Continue For
+            ' Skip snippets outside the area being repainted: anything drawn there
+            ' is clipped away, so relighting them only costs time.
+            If Not targetGraphics.IsVisible(overlap) Then Continue For
+
+            ' A still (or parked) snippet under an unchanged light gives the same
+            ' lit picture every time: reuse it instead of relighting each repaint.
+            Dim cacheable As Boolean = B2SData.UnifiedLayerDeck AndAlso Not snippet.NativeRotation AndAlso
+                                       Not snippet.PathAnimTransformed AndAlso Not snippet.MotionPathRollEnabled
+            Dim litKey As String = Nothing
+            If cacheable Then
+                litKey = DynamicLitKey(light, snippet, lightBounds, snippetBounds, overlap)
+                Dim cachedLit As DynamicLitCache = Nothing
+                If dynamicLitPictures.TryGetValue(light.Name & "|" & snippet.Name, cachedLit) AndAlso
+                   cachedLit.Image Is snippet.BackgroundImage AndAlso cachedLit.Field Is light.DynamicFrontLightField AndAlso
+                   String.Equals(cachedLit.Key, litKey, StringComparison.Ordinal) Then
+                    DrawDynamicLitPicture(targetGraphics, cachedLit.Lit, overlap, snippet, covers)
+                    Continue For
+                End If
+            End If
+
+            Using sourceCrop As Bitmap = CreateCurrentSnippetCrop(snippet, snippetBounds, overlap)
+                If sourceCrop Is Nothing Then Continue For
+                Using fieldCrop As Bitmap = GetDynamicFieldCrop(light, snippet, lightBounds, overlap)
+                    Dim illuminatedImage As Bitmap
+                    ' Path Animation snippets move every frame like native rotation, so
+                    ' they use the same pixel-identical, multi-core workspace renderer.
+                    If snippet.NativeRotation OrElse snippet.HasPathAnim Then
+                        illuminatedImage = DynamicArtworkLighting.RenderWithWorkspace(
+                            sourceCrop, fieldCrop, light.DynamicLightExposure, light.DynamicLightColor,
+                            light.DynamicFlasherStyle, light.DynamicSaturation,
+                            light.DynamicHighlightProtection, light.DynamicDarkAreaLift,
+                            light.DynamicTransmissionContrast, light.DynamicLightTemperature,
+                            nativeRotationDynamicLightingWorkspace)
+                    Else
+                        illuminatedImage = DynamicArtworkLighting.Render(
+                            sourceCrop, fieldCrop, light.DynamicLightExposure, light.DynamicLightColor,
+                            light.DynamicFlasherStyle, light.DynamicSaturation,
+                            light.DynamicHighlightProtection, light.DynamicDarkAreaLift,
+                            light.DynamicTransmissionContrast, light.DynamicLightTemperature)
+                    End If
+                    If cacheable Then
+                        ' Keep this lit picture for the next repaint (replaces the old one).
+                        Dim cacheName As String = light.Name & "|" & snippet.Name
+                        Dim previous As DynamicLitCache = Nothing
+                        If dynamicLitPictures.TryGetValue(cacheName, previous) AndAlso previous.Lit IsNot Nothing Then previous.Lit.Dispose()
+                        dynamicLitPictures(cacheName) = New DynamicLitCache() With {
+                            .Key = litKey, .Image = snippet.BackgroundImage, .Field = light.DynamicFrontLightField, .Lit = illuminatedImage}
+                        DrawDynamicLitPicture(targetGraphics, illuminatedImage, overlap, snippet, covers)
+                    Else
+                        Using illuminated As Bitmap = illuminatedImage
+                            DrawDynamicLitPicture(targetGraphics, illuminated, overlap, snippet, covers)
+                        End Using
+                    End If
+                End Using
+            End Using
+        Next
+    End Sub
+
+    ' The screen area a dynamic light treats as the snippet. A turned Path
+    ' Animation snippet uses its turned area. In B2S Pro files a turning
+    ' (native rotation) snippet, such as a pivot pointer, also reaches past
+    ' its unturned box, so its turned area is added. Everything else, and
+    ' every legacy file, keeps the unturned box.
+    Private Function DynamicLightSnippetBounds(ByVal snippet As B2SPictureBox) As Rectangle
+        If snippet.PathAnimTransformed Then Return snippet.PathAnimPaintBounds()
+        Dim unturned As Rectangle = Rectangle.Round(snippet.RectangleF)
+        If Not B2SData.UnifiedLayerDeck OrElse Not snippet.NativeRotation Then Return unturned
+        Dim turned As Rectangle = PicturePaintBounds(snippet)
+        If turned.Width <= 0 OrElse turned.Height <= 0 Then Return unturned
+        Return Rectangle.Union(unturned, turned)
+    End Function
+
+    ' Last lit picture of a still snippet under one dynamic light (B2S Pro).
+    Private NotInheritable Class DynamicLitCache
+        Public Key As String
+        Public Image As Image
+        Public Field As Image
+        Public Lit As Bitmap
+    End Class
+    Private ReadOnly dynamicLitPictures As New Generic.Dictionary(Of String, DynamicLitCache)()
+
+    ' B2S Pro: the screen area an image snippet covers under one dynamic light,
+    ' and (filled only when needed) its alpha there.
+    Private NotInheritable Class DynamicLightCover
+        Public Snippet As B2SPictureBox
+        Public SnippetBounds As Rectangle
+        Public Bounds As Rectangle
+        Public Alpha As Byte()
+        Public AlphaRead As Boolean
+    End Class
+
+    ' Every visible image snippet below the light that reaches into its area.
+    ' These are drawn by the normal paint before the light, so they can hide
+    ' parts of the snippets beneath them.
+    Private Function DynamicLightCovers(ByVal light As B2SPictureBox, ByVal lightBounds As Rectangle) As Generic.List(Of DynamicLightCover)
+        Dim covers As New Generic.List(Of DynamicLightCover)()
+        For Each candidate As B2SPictureBox In B2SData.Illuminations.Values
+            If candidate Is Nothing OrElse candidate.IsDisposed OrElse Not candidate.IsImageSnippit OrElse
+               Not candidate.Visible OrElse candidate.BackgroundImage Is Nothing OrElse
+               candidate.ZOrder >= light.ZOrder Then Continue For
+            If B2SData.DualBackglass AndAlso candidate.DualMode <> B2SData.eDualMode.Both AndAlso
+               candidate.DualMode <> B2SSettings.CurrentDualMode Then Continue For
+            Dim candidateBounds As Rectangle = DynamicLightSnippetBounds(candidate)
+            Dim area As Rectangle = Rectangle.Intersect(lightBounds, candidateBounds)
+            If area.Width <= 0 OrElse area.Height <= 0 Then Continue For
+            covers.Add(New DynamicLightCover() With {.Snippet = candidate, .SnippetBounds = candidateBounds, .Bounds = area})
+        Next
+        Return covers
+    End Function
+
+    Private Sub ReadDynamicLightCoverAlpha(ByVal cover As DynamicLightCover)
+        If cover.AlphaRead Then Return
+        cover.AlphaRead = True
+        Using crop As Bitmap = CreateCurrentSnippetCrop(cover.Snippet, cover.SnippetBounds, cover.Bounds)
+            If crop Is Nothing Then Return
+            Dim width As Integer = cover.Bounds.Width
+            Dim height As Integer = cover.Bounds.Height
+            Dim alpha(width * height - 1) As Byte
+            Dim data As BitmapData = crop.LockBits(New Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb)
+            Try
+                Dim row(width * 4 - 1) As Byte
+                For y As Integer = 0 To height - 1
+                    Runtime.InteropServices.Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length)
+                    For x As Integer = 0 To width - 1
+                        alpha(y * width + x) = row(x * 4 + 3)
+                    Next
+                Next
+            Finally
+                crop.UnlockBits(data)
+            End Try
+            cover.Alpha = alpha
+        End Using
+    End Sub
+
+    ' Draws a snippet's lit copy. The lit copy goes on top of the finished
+    ' picture, so in B2S Pro files it is hidden wherever a snippet above it
+    ' (and below the light) covers it; otherwise a lit Grandstand or a lit
+    ' lower horse shows through the horses in front of it. covers is Nothing
+    ' for legacy files, which keep the original drawing.
+    Private Sub DrawDynamicLitPicture(ByVal target As Graphics, ByVal lit As Bitmap, ByVal overlap As Rectangle,
+                                      ByVal snippet As B2SPictureBox, ByVal covers As Generic.List(Of DynamicLightCover))
+        If lit Is Nothing Then Return
+        Dim above As New Generic.List(Of DynamicLightCover)()
+        If covers IsNot Nothing Then
+            For Each cover As DynamicLightCover In covers
+                If cover.Snippet IsNot snippet AndAlso cover.Snippet.ZOrder > snippet.ZOrder AndAlso
+                   cover.Bounds.IntersectsWith(overlap) Then above.Add(cover)
+            Next
+        End If
+        If above.Count = 0 Then
+            target.DrawImageUnscaled(lit, overlap.Location)
+            Return
+        End If
+
+        ' Only the part being repainted is needed.
+        Dim visible As RectangleF = target.VisibleClipBounds
+        Dim left As Integer = CInt(Math.Max(overlap.Left, Math.Floor(Math.Max(CDbl(overlap.Left), visible.Left)) - 1))
+        Dim top As Integer = CInt(Math.Max(overlap.Top, Math.Floor(Math.Max(CDbl(overlap.Top), visible.Top)) - 1))
+        Dim right As Integer = CInt(Math.Min(overlap.Right, Math.Ceiling(Math.Min(CDbl(overlap.Right), visible.Right)) + 1))
+        Dim bottom As Integer = CInt(Math.Min(overlap.Bottom, Math.Ceiling(Math.Min(CDbl(overlap.Bottom), visible.Bottom)) + 1))
+        If right <= left OrElse bottom <= top Then Return
+        Dim area As Rectangle = Rectangle.FromLTRB(left, top, right, bottom)
+        Dim width As Integer = area.Width
+        Dim height As Integer = area.Height
+        Dim rowBytes As Integer = width * 4
+        Dim pixels(rowBytes * height - 1) As Byte
+        Dim source As BitmapData = lit.LockBits(New Rectangle(area.X - overlap.X, area.Y - overlap.Y, width, height),
+                                                ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb)
+        Try
+            For y As Integer = 0 To height - 1
+                Runtime.InteropServices.Marshal.Copy(IntPtr.Add(source.Scan0, y * source.Stride), pixels, y * rowBytes, rowBytes)
+            Next
+        Finally
+            lit.UnlockBits(source)
+        End Try
+
+        For Each cover As DynamicLightCover In above
+            Dim common As Rectangle = Rectangle.Intersect(area, cover.Bounds)
+            If common.Width <= 0 OrElse common.Height <= 0 Then Continue For
+            ReadDynamicLightCoverAlpha(cover)
+            If cover.Alpha Is Nothing Then Continue For
+            For y As Integer = common.Top To common.Bottom - 1
+                Dim coverRow As Integer = (y - cover.Bounds.Y) * cover.Bounds.Width - cover.Bounds.X
+                Dim pixelRow As Integer = (y - area.Y) * width - area.X
+                For x As Integer = common.Left To common.Right - 1
+                    Dim covered As Integer = cover.Alpha(coverRow + x)
+                    If covered = 0 Then Continue For
+                    Dim p As Integer = (pixelRow + x) * 4 + 3
+                    pixels(p) = CByte((pixels(p) * (255 - covered) + 127) \ 255)
+                Next
+            Next
+        Next
+
+        Using piece As New Bitmap(width, height, PixelFormat.Format32bppArgb)
+            Dim output As BitmapData = piece.LockBits(New Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb)
+            Try
+                For y As Integer = 0 To height - 1
+                    Runtime.InteropServices.Marshal.Copy(pixels, y * rowBytes, IntPtr.Add(output.Scan0, y * output.Stride), rowBytes)
+                Next
+            Finally
+                piece.UnlockBits(output)
+            End Try
+            target.DrawImageUnscaled(piece, area.Location)
+        End Using
+    End Sub
+
+    ' Everything else the lit picture depends on: the areas and the light's settings.
+    Private Shared Function DynamicLitKey(ByVal light As B2SPictureBox, ByVal snippet As B2SPictureBox,
+                                          ByVal lightBounds As Rectangle, ByVal snippetBounds As Rectangle,
+                                          ByVal overlap As Rectangle) As String
+        Return lightBounds.ToString() & snippetBounds.ToString() & overlap.ToString() & "|" &
+               light.DynamicLightExposure & "|" & light.DynamicLightColor.ToArgb() & "|" & light.DynamicFlasherStyle & "|" &
+               light.DynamicSaturation & "|" & light.DynamicHighlightProtection & "|" & light.DynamicDarkAreaLift & "|" &
+               light.DynamicTransmissionContrast & "|" & light.DynamicLightTemperature & "|" & snippet.NativeRotation & "|" &
+               (snippet.NativeRotation OrElse snippet.HasPathAnim)
+    End Function
+
+    ' B2S Pro files: a light's glow shape over a native-rotation snippet depends
+    ' only on the light's field image, its bounds and the overlap, none of which
+    ' change while the snippet turns. Build it once and hand out copies.
+    Private NotInheritable Class DynamicFieldCropCache
+        Public Field As Image
+        Public LightBounds As Rectangle
+        Public Overlap As Rectangle
+        Public Crop As Bitmap
+    End Class
+    Private ReadOnly dynamicFieldCrops As New Generic.Dictionary(Of String, DynamicFieldCropCache)()
+
+    Private Shared Function BuildDynamicFieldCrop(ByVal light As B2SPictureBox, ByVal lightBounds As Rectangle,
+                                                  ByVal overlap As Rectangle) As Bitmap
+        Dim fieldCrop As New Bitmap(overlap.Width, overlap.Height, PixelFormat.Format32bppArgb)
+        Using fieldGraphics As Graphics = Graphics.FromImage(fieldCrop)
+            fieldGraphics.Clear(Color.Transparent)
+            fieldGraphics.DrawImage(light.DynamicFrontLightField,
+                                    New Rectangle(Point.Empty, fieldCrop.Size),
+                                    New RectangleF((overlap.X - lightBounds.X) * light.DynamicFrontLightField.Width / CSng(lightBounds.Width),
+                                                   (overlap.Y - lightBounds.Y) * light.DynamicFrontLightField.Height / CSng(lightBounds.Height),
+                                                   overlap.Width * light.DynamicFrontLightField.Width / CSng(lightBounds.Width),
+                                                   overlap.Height * light.DynamicFrontLightField.Height / CSng(lightBounds.Height)),
+                                    GraphicsUnit.Pixel)
+        End Using
+        Return fieldCrop
+    End Function
+
+    ' Returns a bitmap the caller owns and disposes.
+    Private Function GetDynamicFieldCrop(ByVal light As B2SPictureBox, ByVal snippet As B2SPictureBox,
+                                         ByVal lightBounds As Rectangle, ByVal overlap As Rectangle) As Bitmap
+        If Not (B2SData.UnifiedLayerDeck AndAlso snippet.NativeRotation) Then Return BuildDynamicFieldCrop(light, lightBounds, overlap)
+        Dim key As String = light.Name & "|" & snippet.Name
+        Dim entry As DynamicFieldCropCache = Nothing
+        If Not dynamicFieldCrops.TryGetValue(key, entry) OrElse entry.Field IsNot light.DynamicFrontLightField OrElse
+           entry.LightBounds <> lightBounds OrElse entry.Overlap <> overlap Then
+            If entry IsNot Nothing AndAlso entry.Crop IsNot Nothing Then entry.Crop.Dispose()
+            entry = New DynamicFieldCropCache() With {.Field = light.DynamicFrontLightField, .LightBounds = lightBounds,
+                                                      .Overlap = overlap, .Crop = BuildDynamicFieldCrop(light, lightBounds, overlap)}
+            dynamicFieldCrops(key) = entry
+        End If
+        Return entry.Crop.Clone(New Rectangle(0, 0, entry.Crop.Width, entry.Crop.Height), PixelFormat.Format32bppArgb)
+    End Function
+
+    ' B2S Pro files: a native-rotation snippet that dynamic lights target is
+    ' rotated once per position into a shared frame. The frame is drawn to the
+    ' screen and each light cuts its part from it, instead of every light
+    ' rotating the whole snippet again. A light whose frame does not match the
+    ' snippet's current position uses the original per-light crop.
+    Private NotInheritable Class SharedRotationFrame
+        Public Source As Image
+        Public Destination As PointF()
+        Public Bounds As Rectangle
+        Public Frame As Bitmap
+    End Class
+    Private ReadOnly sharedRotationFrames As New Generic.Dictionary(Of B2SPictureBox, SharedRotationFrame)()
+    Private ReadOnly sharedRotationTargets As New Generic.Dictionary(Of B2SPictureBox, Boolean)()
+
+    ' B2S Pro only: a native-rotation snippet that at least one dynamic light targets.
+    Private Function UsesSharedRotationFrame(ByVal snippet As B2SPictureBox) As Boolean
+        If Not B2SData.UnifiedLayerDeck OrElse Not snippet.IsImageSnippit Then Return False
+        Dim result As Boolean
+        If sharedRotationTargets.TryGetValue(snippet, result) Then Return result
+        For Each pair As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
+            Dim light As B2SPictureBox = pair.Value
+            If light Is Nothing OrElse Not light.DynamicFrontLighting OrElse light.IsImageSnippit OrElse light.ZOrder <= snippet.ZOrder Then Continue For
+            If light.DynamicFrontTargetSelectionDefined Then
+                If light.DynamicFrontTargetSnippetIDs.Any(Function(id) String.Equals(snippet.Name, "PictureBox" & id.ToString(), StringComparison.Ordinal)) Then result = True
+            ElseIf light.DynamicFrontTargetSnippetID > 0 Then
+                If String.Equals(snippet.Name, "PictureBox" & light.DynamicFrontTargetSnippetID.ToString(), StringComparison.Ordinal) Then result = True
+            Else
+                result = True
+            End If
+            If result Then Exit For
+        Next
+        sharedRotationTargets(snippet) = result
+        Return result
+    End Function
+
+    Private Shared Function SamePoints(ByVal a As PointF(), ByVal b As PointF()) As Boolean
+        If a Is Nothing OrElse b Is Nothing OrElse a.Length <> b.Length Then Return False
+        For i As Integer = 0 To a.Length - 1
+            If a(i) <> b(i) Then Return False
+        Next
+        Return True
+    End Function
+
+    Private Sub DrawSharedRotationFrame(ByVal e As PaintEventArgs, ByVal picbox As B2SPictureBox, ByVal drawImage As Image)
+        Dim destination As PointF() = NativeRotationDestinationPoints(picbox, picbox.VisualArtworkBounds)
+        Dim bounds As Rectangle = PicturePaintBounds(picbox)
+        If bounds.Width <= 0 OrElse bounds.Height <= 0 Then Return
+        Dim entry As SharedRotationFrame = Nothing
+        sharedRotationFrames.TryGetValue(picbox, entry)
+        If entry Is Nothing OrElse entry.Source IsNot drawImage OrElse entry.Bounds <> bounds OrElse Not SamePoints(entry.Destination, destination) Then
+            If entry Is Nothing Then
+                entry = New SharedRotationFrame()
+                sharedRotationFrames(picbox) = entry
+            End If
+            If entry.Frame Is Nothing OrElse entry.Frame.Width <> bounds.Width OrElse entry.Frame.Height <> bounds.Height Then
+                If entry.Frame IsNot Nothing Then entry.Frame.Dispose()
+                entry.Frame = New Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb)
+            End If
+            entry.Frame.SetResolution(e.Graphics.DpiX, e.Graphics.DpiY)
+            Using g As Graphics = Graphics.FromImage(entry.Frame)
+                g.Clear(Color.Transparent)
+                g.PageUnit = GraphicsUnit.Pixel
+                g.SmoothingMode = Drawing2D.SmoothingMode.HighSpeed
+                g.InterpolationMode = Drawing2D.InterpolationMode.Bilinear
+                g.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighSpeed
+                g.TranslateTransform(-bounds.X, -bounds.Y)
+                g.DrawImage(drawImage, destination, New RectangleF(0, 0, drawImage.Width, drawImage.Height), GraphicsUnit.Pixel)
+            End Using
+            entry.Source = drawImage
+            entry.Destination = destination
+            entry.Bounds = bounds
+        End If
+        Dim area As Rectangle = Rectangle.Intersect(bounds, e.ClipRectangle)
+        If area.IsEmpty Then Return
+        Dim state As Drawing2D.GraphicsState = e.Graphics.Save()
+        e.Graphics.InterpolationMode = Drawing2D.InterpolationMode.NearestNeighbor
+        e.Graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.Half
+        e.Graphics.CompositingMode = Drawing2D.CompositingMode.SourceOver
+        e.Graphics.DrawImage(entry.Frame, area, area.X - bounds.X, area.Y - bounds.Y, area.Width, area.Height, GraphicsUnit.Pixel)
+        e.Graphics.Restore(state)
+    End Sub
+
+    ' Returns Nothing unless the shared frame shows the snippet's current position.
+    Private Function CropFromSharedRotationFrame(ByVal snippet As B2SPictureBox, ByVal overlap As Rectangle) As Bitmap
+        Dim entry As SharedRotationFrame = Nothing
+        If Not B2SData.UnifiedLayerDeck OrElse Not sharedRotationFrames.TryGetValue(snippet, entry) OrElse entry.Frame Is Nothing Then Return Nothing
+        If entry.Source IsNot snippet.BackgroundImage Then Return Nothing
+        If Not SamePoints(entry.Destination, NativeRotationDestinationPoints(snippet, snippet.VisualArtworkBounds)) Then Return Nothing
+        Dim crop As New Bitmap(overlap.Width, overlap.Height, PixelFormat.Format32bppArgb)
+        Using g As Graphics = Graphics.FromImage(crop)
+            g.Clear(Color.Transparent)
+            Dim source As Rectangle = Rectangle.Intersect(New Rectangle(overlap.X - entry.Bounds.X, overlap.Y - entry.Bounds.Y, overlap.Width, overlap.Height),
+                                                          New Rectangle(Point.Empty, entry.Frame.Size))
+            If source.Width > 0 AndAlso source.Height > 0 Then
+                g.CompositingMode = Drawing2D.CompositingMode.SourceCopy
+                g.InterpolationMode = Drawing2D.InterpolationMode.NearestNeighbor
+                g.PixelOffsetMode = Drawing2D.PixelOffsetMode.Half
+                g.DrawImage(entry.Frame, New Rectangle(source.X + entry.Bounds.X - overlap.X, source.Y + entry.Bounds.Y - overlap.Y, source.Width, source.Height),
+                            source.X, source.Y, source.Width, source.Height, GraphicsUnit.Pixel)
+            End If
+        End Using
+        Return crop
+    End Function
+
+    ' Releases the B2S Pro paint caches (still-snippet runs, glow-shape crops,
+    ' shared rotation frames and the pending paint regions) when the backglass closes.
+    Private Sub ReleaseRenderCaches()
+        For Each state As StaticRunState In staticRunStates.Values
+            For Each cached As StaticRunCache In state.Variants
+                If cached.Image IsNot Nothing Then cached.Image.Dispose()
+            Next
+            state.Variants.Clear()
+        Next
+        staticRunStates.Clear()
+        For Each entry As DynamicFieldCropCache In dynamicFieldCrops.Values
+            If entry.Crop IsNot Nothing Then entry.Crop.Dispose()
+        Next
+        dynamicFieldCrops.Clear()
+        For Each entry As DynamicLitCache In dynamicLitPictures.Values
+            If entry.Lit IsNot Nothing Then entry.Lit.Dispose()
+        Next
+        dynamicLitPictures.Clear()
+        For Each entry As SharedRotationFrame In sharedRotationFrames.Values
+            If entry.Frame IsNot Nothing Then entry.Frame.Dispose()
+        Next
+        sharedRotationFrames.Clear()
+        sharedRotationTargets.Clear()
+        ReleasePaintRegion()
+        If pendingUpdateRegion IsNot Nothing Then
+            pendingUpdateRegion.Dispose()
+            pendingUpdateRegion = Nothing
+        End If
+    End Sub
+
+    ' Path Animation: draws a turned snippet exactly as it appears on screen.
+    ' Used by the normal paint and by dynamic lights that redraw the snippet,
+    ' so both always match. The snippet stays a true rectangle at any heading:
+    ' its length gets the backglass stretch in the direction it points and its
+    ' width the stretch across that direction, then it is turned to that
+    ' direction on screen (stretching after turning would shear it). origin is
+    ' the screen point drawn at the target's (0,0).
+    Private Shared Sub DrawTurnedPathSnippet(ByVal target As Graphics, ByVal picbox As B2SPictureBox,
+                                             ByVal image As Image, ByVal origin As PointF)
+        Dim state As Drawing2D.GraphicsState = target.Save()
+        target.SmoothingMode = Drawing2D.SmoothingMode.HighQuality
+        target.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBilinear
+        target.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
+        Dim bounds As RectangleF = picbox.RectangleF
+        Dim stretch As SizeF = picbox.PathAnimScale
+        If stretch.Width <= 0 OrElse stretch.Height <= 0 Then stretch = New SizeF(1.0F, 1.0F)
+        Dim imageW As Single = bounds.Width / stretch.Width
+        Dim imageH As Single = bounds.Height / stretch.Height
+        Dim radians As Double = picbox.PathAnimAngle * Math.PI / 180.0
+        Dim alongX As Double = stretch.Width * Math.Cos(radians)
+        Dim alongY As Double = stretch.Height * Math.Sin(radians)
+        Dim lengthScale As Single = CSng(Math.Sqrt(alongX * alongX + alongY * alongY))
+        Dim acrossX As Double = stretch.Width * Math.Sin(radians)
+        Dim acrossY As Double = stretch.Height * Math.Cos(radians)
+        Dim widthScale As Single = CSng(Math.Sqrt(acrossX * acrossX + acrossY * acrossY))
+        Dim screenAngle As Single = CSng(Math.Atan2(alongY, alongX) * 180.0 / Math.PI)
+        Dim drawW As Single = imageW * lengthScale
+        Dim drawH As Single = imageH * widthScale
+        target.TranslateTransform(bounds.X + bounds.Width / 2.0F - origin.X, bounds.Y + bounds.Height / 2.0F - origin.Y)
+        target.RotateTransform(screenAngle)
+        target.DrawImage(image, New RectangleF(-drawW / 2.0F, -drawH / 2.0F, drawW, drawH))
+        target.Restore(state)
+    End Sub
+
+    Private Function CreateCurrentSnippetCrop(ByVal snippet As B2SPictureBox,
+                                              ByVal snippetBounds As Rectangle,
+                                              ByVal overlap As Rectangle) As Bitmap
+        If snippet Is Nothing OrElse snippet.BackgroundImage Is Nothing OrElse
+           overlap.Width <= 0 OrElse overlap.Height <= 0 Then Return Nothing
+
+        If snippet.PathAnimTransformed Then
+            ' Path Animation: a light redraws the turned snippet the same way
+            ' the normal paint does, not straight in its unturned box.
+            Dim pathCrop As New Bitmap(overlap.Width, overlap.Height, PixelFormat.Format32bppArgb)
+            Using graphics As Graphics = Graphics.FromImage(pathCrop)
+                graphics.Clear(Color.Transparent)
+                DrawTurnedPathSnippet(graphics, snippet, snippet.BackgroundImage, New PointF(overlap.X, overlap.Y))
+            End Using
+            Return pathCrop
+        End If
+
+        If Not snippet.NativeRotation Then
+            ' Preserve the established moving/static snippet path. Only native
+            ' one-image rotation bypasses the full-size intermediate frame.
+            Using snippetFrame As Bitmap = CreateCurrentSnippetFrame(snippet, snippetBounds.Size)
+                If snippetFrame Is Nothing Then Return Nothing
+                Dim crop As New Bitmap(overlap.Width, overlap.Height, PixelFormat.Format32bppArgb)
+                Using graphics As Graphics = Graphics.FromImage(crop)
+                    graphics.Clear(Color.Transparent)
+                    graphics.DrawImage(snippetFrame,
+                                       New Rectangle(Point.Empty, crop.Size),
+                                       New Rectangle(overlap.X - snippetBounds.X, overlap.Y - snippetBounds.Y,
+                                                     overlap.Width, overlap.Height),
+                                       GraphicsUnit.Pixel)
+                End Using
+                Return crop
+            End Using
+        End If
+
+        Dim fromFrame As Bitmap = CropFromSharedRotationFrame(snippet, overlap)
+        If fromFrame IsNot Nothing Then Return fromFrame
+        Dim nativeCrop As New Bitmap(overlap.Width, overlap.Height, PixelFormat.Format32bppArgb)
+        Using graphics As Graphics = Graphics.FromImage(nativeCrop)
+            graphics.Clear(Color.Transparent)
+            graphics.SmoothingMode = Drawing2D.SmoothingMode.HighSpeed
+            graphics.InterpolationMode = Drawing2D.InterpolationMode.Bilinear
+            graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighSpeed
+            ' The turn is placed from the unturned box; snippetBounds can be the
+            ' larger turned area (DynamicLightSnippetBounds).
+            Dim unturned As Rectangle = Rectangle.Round(snippet.RectangleF)
+            Dim localBounds As New RectangleF(0, 0, unturned.Width, unturned.Height)
+            Dim destination As PointF() = NativeRotationDestinationPoints(snippet, localBounds)
+            Dim cropX As Integer = overlap.X - unturned.X
+            Dim cropY As Integer = overlap.Y - unturned.Y
+            For index As Integer = 0 To destination.Length - 1
+                destination(index).X -= cropX
+                destination(index).Y -= cropY
+            Next
+            graphics.DrawImage(snippet.BackgroundImage, destination,
+                               New RectangleF(0, 0, snippet.BackgroundImage.Width, snippet.BackgroundImage.Height),
+                               GraphicsUnit.Pixel)
+        End Using
+        Return nativeCrop
+    End Function
+
+    Private Function CreateCurrentSnippetFrame(ByVal snippet As B2SPictureBox, ByVal targetSize As Size) As Bitmap
+        If snippet Is Nothing OrElse snippet.BackgroundImage Is Nothing OrElse targetSize.Width <= 0 OrElse targetSize.Height <= 0 Then Return Nothing
+        Dim frame As New Bitmap(targetSize.Width, targetSize.Height, PixelFormat.Format32bppArgb)
+        Try
+            Using graphics As Graphics = Graphics.FromImage(frame)
+                graphics.Clear(Color.Transparent)
+                graphics.SmoothingMode = Drawing2D.SmoothingMode.HighSpeed
+                graphics.InterpolationMode = Drawing2D.InterpolationMode.Bilinear
+                graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighSpeed
+                If snippet.MotionPathRollEnabled Then
+                    Dim localBounds As New RectangleF(0, 0, targetSize.Width, targetSize.Height)
+                    Dim destination As PointF() = BallRollDestinationPoints(localBounds, snippet.VisualRotationAngle)
+                    graphics.DrawImage(snippet.BackgroundImage, destination,
+                                       New RectangleF(0, 0, snippet.BackgroundImage.Width, snippet.BackgroundImage.Height),
+                                       GraphicsUnit.Pixel)
+                Else
+                    graphics.DrawImage(snippet.BackgroundImage, New Rectangle(Point.Empty, targetSize))
+                End If
+            End Using
+            Return frame
+        Catch
+            frame.Dispose()
+            Throw
+        End Try
+    End Function
 
     Private Function CreatePhysicsMaskedFrame(ByVal picbox As B2SPictureBox, ByVal source As Image,
                                                ByRef frameBounds As Rectangle) As Bitmap
@@ -908,10 +1878,9 @@ Public Class formBackglass
         End Try
     End Function
 
-    Private Sub DrawPersistentMotionPathSource(e As PaintEventArgs, picbox As B2SPictureBox, drawingBehindCanvas As Boolean)
+    Private Sub DrawPersistentMotionPathSource(e As PaintEventArgs, picbox As B2SPictureBox)
         If picbox Is Nothing OrElse Not picbox.IsMotionPathSourceSeparate OrElse
-           picbox.BehindCanvas <> drawingBehindCanvas OrElse B2SSettings.AllOut OrElse
-           picbox.MotionPathSourceImage Is Nothing Then Return
+           B2SSettings.AllOut OrElse picbox.MotionPathSourceImage Is Nothing Then Return
 
         Dim sourceBounds As Rectangle = Rectangle.Round(picbox.MotionPathSourceRectangle)
         If sourceBounds.IsEmpty OrElse Not e.ClipRectangle.IntersectsWith(sourceBounds) Then Return
@@ -954,6 +1923,7 @@ Public Class formBackglass
 
     Private Function PicturePaintBounds(ByVal picbox As B2SPictureBox) As Rectangle
         If picbox Is Nothing OrElse picbox.RectangleF.IsEmpty Then Return Rectangle.Empty
+        If picbox.HasPathAnim Then Return picbox.PathAnimPaintBounds()
         Dim visualBounds As RectangleF = picbox.VisualArtworkBounds
         If picbox.MotionPathRollEnabled AndAlso Not picbox.NativeRotation Then
             Dim radians As Double = picbox.VisualRotationAngle * Math.PI / 180.0R
@@ -971,11 +1941,9 @@ Public Class formBackglass
         End If
         If (Not picbox.NativeRotation AndAlso Not picbox.MotionPathRollEnabled) OrElse Math.Abs(picbox.VisualRotationAngle) < 0.001F Then Return Rectangle.Round(visualBounds)
 
-        Dim pivotX As Single = If(picbox.NativeRotation, picbox.RotationPivotX, 0.5F)
-        Dim pivotY As Single = If(picbox.NativeRotation, picbox.RotationPivotY, 0.5F)
-        Dim points As PointF() = If(picbox.PivotRotation AndAlso picbox.PivotAutomaticOscillation,
-                                    AutomaticPivotDestinationPoints(picbox, visualBounds),
-                                    RotationDestinationPoints(visualBounds, picbox.VisualRotationAngle, pivotX, pivotY))
+        Dim points As PointF() = If(picbox.NativeRotation,
+                                    NativeRotationDestinationPoints(picbox, visualBounds),
+                                    RotationDestinationPoints(visualBounds, picbox.VisualRotationAngle))
         If points Is Nothing OrElse points.Length < 3 Then Return Rectangle.Round(visualBounds)
         Dim fourth As New PointF(points(1).X + points(2).X - points(0).X,
                                  points(1).Y + points(2).Y - points(0).Y)
@@ -1066,6 +2034,86 @@ Public Class formBackglass
         Return tiles
     End Function
 
+    Private Function CreateSparseInfinityFrame(ByVal image As Image) As Generic.List(Of B2SPictureBox.SparseAnimationTile)
+        Const tileSize As Integer = 128
+        Dim source As Bitmap = TryCast(image, Bitmap)
+        If source Is Nothing OrElse source.Width <= 0 OrElse source.Height <= 0 Then Return Nothing
+
+        Dim converted As Bitmap = Nothing
+        If source.PixelFormat <> PixelFormat.Format32bppArgb AndAlso source.PixelFormat <> PixelFormat.Format32bppPArgb Then
+            converted = New Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb)
+            Using graphics As Graphics = Graphics.FromImage(converted)
+                graphics.DrawImageUnscaled(source, 0, 0)
+            End Using
+            source = converted
+        End If
+
+        Dim visibleBounds As New Generic.List(Of Rectangle)()
+        Dim fullBounds As New Rectangle(0, 0, source.Width, source.Height)
+        Dim data As BitmapData = source.LockBits(fullBounds, ImageLockMode.ReadOnly, source.PixelFormat)
+        Try
+            Dim stride As Integer = Math.Abs(data.Stride)
+            Dim bytes(stride * source.Height - 1) As Byte
+            Runtime.InteropServices.Marshal.Copy(data.Scan0, bytes, 0, bytes.Length)
+            For tileTop As Integer = 0 To source.Height - 1 Step tileSize
+                For tileLeft As Integer = 0 To source.Width - 1 Step tileSize
+                    Dim tileRight As Integer = Math.Min(source.Width, tileLeft + tileSize)
+                    Dim tileBottom As Integer = Math.Min(source.Height, tileTop + tileSize)
+                    Dim minX As Integer = tileRight, minY As Integer = tileBottom
+                    Dim maxX As Integer = -1, maxY As Integer = -1
+                    For y As Integer = tileTop To tileBottom - 1
+                        Dim row As Integer = y * stride
+                        For x As Integer = tileLeft To tileRight - 1
+                            If bytes(row + x * 4 + 3) <> 0 Then
+                                minX = Math.Min(minX, x)
+                                minY = Math.Min(minY, y)
+                                maxX = Math.Max(maxX, x)
+                                maxY = Math.Max(maxY, y)
+                            End If
+                        Next
+                    Next
+                    If maxX >= minX AndAlso maxY >= minY Then
+                        visibleBounds.Add(Rectangle.FromLTRB(minX, minY, maxX + 1, maxY + 1))
+                    End If
+                Next
+            Next
+        Finally
+            source.UnlockBits(data)
+        End Try
+
+        Dim tiles As New Generic.List(Of B2SPictureBox.SparseAnimationTile)()
+        For Each bounds As Rectangle In visibleBounds
+            Dim tile As New Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb)
+            Using graphics As Graphics = Graphics.FromImage(tile)
+                graphics.DrawImage(source, New Rectangle(0, 0, bounds.Width, bounds.Height), bounds, GraphicsUnit.Pixel)
+            End Using
+            tiles.Add(New B2SPictureBox.SparseAnimationTile(tile, bounds.Location))
+        Next
+        If converted IsNot Nothing Then converted.Dispose()
+        Return tiles
+    End Function
+
+    Private Sub DrawSparseInfinityFrame(ByVal graphics As Graphics, ByVal picbox As B2SPictureBox, ByVal clipRectangle As Rectangle)
+        If picbox Is Nothing OrElse Not picbox.HasSparseAnimationFrame Then Return
+        Dim state As Drawing2D.GraphicsState = graphics.Save()
+        Try
+            graphics.InterpolationMode = Drawing2D.InterpolationMode.Bilinear
+            graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighSpeed
+            For Each tile As B2SPictureBox.SparseAnimationTile In picbox.SparseAnimationTiles
+                Dim destination As RectangleF = picbox.SparseAnimationTileBounds(tile)
+                If destination.IsEmpty OrElse Not clipRectangle.IntersectsWith(Rectangle.Ceiling(destination)) Then Continue For
+                If Math.Abs(destination.Width - tile.Image.Width) < 0.01F AndAlso
+                   Math.Abs(destination.Height - tile.Image.Height) < 0.01F Then
+                    graphics.DrawImageUnscaled(tile.Image, CInt(Math.Round(destination.X)), CInt(Math.Round(destination.Y)))
+                Else
+                    graphics.DrawImage(tile.Image, destination)
+                End If
+            Next
+        Finally
+            graphics.Restore(state)
+        End Try
+    End Sub
+
     Private Function RotationDestinationPoints(ByVal rect As RectangleF, ByVal angle As Single,
                                                Optional ByVal pivotX As Single = 0.5F,
                                                Optional ByVal pivotY As Single = 0.5F) As PointF()
@@ -1140,14 +2188,6 @@ Public Class formBackglass
 
         startupTimer.Stop()
 
-        ' Cache generation is asynchronous. After normal startup has completed,
-        ' use this timer only as a lightweight barrier so every continuous native
-        ' rotation begins together after all of its prepared frames are installed.
-        If startupCoreCompleted Then
-            If Not TryStartContinuousNativeRotations() Then startupTimer.Start()
-            Return
-        End If
-
         ' set focus to the VP player
         SetFocusToVPPlayer()
 
@@ -1157,9 +2197,8 @@ Public Class formBackglass
         ' start autostarted animations
         B2SAnimation.AutoStart()
 
-        startupCoreCompleted = True
-        startupTimer.Interval = 25
-        If Not TryStartContinuousNativeRotations() Then startupTimer.Start()
+        ' Start continuous native rotations directly from their one source image.
+        StartContinuousNativeRotations()
         If B2SData.RotatingPictureBox.ContainsKey(0) AndAlso B2SData.RotatingPictureBox(0).AutoStartRotation Then StartRotation()
 
         ' set focus to the VP player
@@ -1174,16 +2213,7 @@ Public Class formBackglass
 #End If
     End Sub
 
-    Private Function TryStartContinuousNativeRotations() As Boolean
-        For Each illumination As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
-            If illumination.Value.NativeRotation AndAlso illumination.Value.AutoStartRotation AndAlso
-               Not illumination.Value.NativeRotationFramePlayback Then Return False
-        Next
-        For Each illumination As KeyValuePair(Of String, B2SPictureBox) In B2SData.DMDIlluminations
-            If illumination.Value.NativeRotation AndAlso illumination.Value.AutoStartRotation AndAlso
-               Not illumination.Value.NativeRotationFramePlayback Then Return False
-        Next
-
+    Private Sub StartContinuousNativeRotations()
         For Each illumination As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
             If illumination.Value.NativeRotation AndAlso illumination.Value.AutoStartRotation Then
                 illumination.Value.StartNativeRotation()
@@ -1194,8 +2224,7 @@ Public Class formBackglass
                 illumination.Value.StartNativeRotation()
             End If
         Next
-        Return True
-    End Function
+    End Sub
 
 #If B2S = "EXE" Then
     Private Sub TableTimer_Tick(ByVal sender As Object, ByVal e As EventArgs)
@@ -1212,6 +2241,7 @@ Public Class formBackglass
 
         ' poll registry data
         PollingData()
+        B2SData.FireQueuedPhysicsLaunchers()
         Dim testerSwitchID As Integer = 0
         Dim testerSwitchState As Boolean = False
         While B2SData.TryDequeueTesterSwitchState(testerSwitchID, testerSwitchState)
@@ -1434,7 +2464,7 @@ Public Class formBackglass
 
         Dim lampsData As String = String.Empty
 
-        If B2SData.UseRomLamps OrElse B2SData.UseAnimationLamps OrElse B2SData.UsedMotionPathLampIDs.Count > 0 OrElse B2SData.UsedMotionPathRemoveLampIDs.Count > 0 OrElse B2SData.UsedMotionPathStopLampIDs.Count > 0 OrElse B2SData.UsedMotionPathResumeLampIDs.Count > 0 OrElse B2SData.GetPhysicsLauncherIDs(2).Length > 0 OrElse B2SData.PivotLampIDs.Count > 0 Then
+        If B2SData.UseRomLamps OrElse B2SData.UseAnimationLamps OrElse B2SData.UsedMotionPathLampIDs.Count > 0 OrElse B2SData.UsedMotionPathRemoveLampIDs.Count > 0 OrElse B2SData.UsedMotionPathStopLampIDs.Count > 0 OrElse B2SData.UsedMotionPathResumeLampIDs.Count > 0 OrElse B2SData.GetPhysicsLauncherIDs(2).Length > 0 OrElse B2SData.PivotLampIDs.Count > 0 OrElse B2SData.PathAnimTriggerIDs(2).Count > 0 Then
             lampsData = regkey.GetValue("B2SLamps", New String("0", 401))
             'If B2SSettings.IsROMControlled AndAlso lampsData.Contains("2") Then
             '    regkey.SetValue("B2SLamps", lampsData.Replace("2", "0"))
@@ -1448,7 +2478,7 @@ Public Class formBackglass
 
         Dim solenoidsData As String = String.Empty
 
-        If B2SData.UseRomSolenoids OrElse B2SData.UseAnimationSolenoids OrElse B2SData.UsedMotionPathSolenoidIDs.Count > 0 OrElse B2SData.UsedMotionPathRemoveSolenoidIDs.Count > 0 OrElse B2SData.UsedMotionPathStopSolenoidIDs.Count > 0 OrElse B2SData.UsedMotionPathResumeSolenoidIDs.Count > 0 OrElse B2SData.PivotSolenoidIDs.Count > 0 Then
+        If B2SData.UseRomSolenoids OrElse B2SData.UseAnimationSolenoids OrElse B2SData.UsedMotionPathSolenoidIDs.Count > 0 OrElse B2SData.UsedMotionPathRemoveSolenoidIDs.Count > 0 OrElse B2SData.UsedMotionPathStopSolenoidIDs.Count > 0 OrElse B2SData.UsedMotionPathResumeSolenoidIDs.Count > 0 OrElse B2SData.GetPhysicsLauncherIDs(1).Length > 0 OrElse B2SData.PivotSolenoidIDs.Count > 0 OrElse B2SData.PathAnimTriggerIDs(1).Count > 0 Then
             solenoidsData = regkey.GetValue("B2SSolenoids", New String("0", 251))
             If B2SSettings.IsROMControlled AndAlso solenoidsData.Contains("2") Then
                 regkey.SetValue("B2SSolenoids", solenoidsData.Replace("2", "0"))
@@ -1473,7 +2503,7 @@ Public Class formBackglass
 
         Dim b2sSetsData As String = String.Empty
 
-        If B2SData.UseRomLamps OrElse B2SData.UseAnimationLamps OrElse B2SData.UsedMotionPathB2SIDs.Count > 0 OrElse B2SData.UsedMotionPathStopB2SIDs.Count > 0 OrElse B2SData.UsedMotionPathResumeB2SIDs.Count > 0 OrElse B2SData.UsedMotionPathRemoveB2SIDs.Count > 0 OrElse B2SData.PivotB2SIDs.Count > 0 Then
+        If B2SData.UseRomLamps OrElse B2SData.UseAnimationLamps OrElse B2SData.UsedMotionPathB2SIDs.Count > 0 OrElse B2SData.UsedMotionPathStopB2SIDs.Count > 0 OrElse B2SData.UsedMotionPathResumeB2SIDs.Count > 0 OrElse B2SData.UsedMotionPathRemoveB2SIDs.Count > 0 OrElse B2SData.GetPhysicsLauncherIDs(3).Length > 0 OrElse B2SData.PivotB2SIDs.Count > 0 OrElse B2SData.PathAnimTriggerIDs(3).Count > 0 Then
             b2sSetsData = regkey.GetValue("B2SSetData", New String(Chr(0), 251))
             'If B2SSettings.IsROMControlled AndAlso b2sSetsData.Contains("2") Then
             '    regkey.SetValue("B2SSetData", b2sSetsData.Replace("2", "0"))
@@ -1671,6 +2701,7 @@ Public Class formBackglass
         pivotLampIDs.UnionWith(B2SData.UsedMotionPathResumeLampIDs.Keys)
         pivotLampIDs.UnionWith(B2SData.GetPhysicsLauncherIDs(2))
         pivotLampIDs.UnionWith(B2SData.PivotLampIDs.Keys)
+        pivotLampIDs.UnionWith(B2SData.PathAnimTriggerIDs(2))
         For Each lampid As Integer In pivotLampIDs
             If lampid < lampsData.Length AndAlso lampid < motionPathLamps.Length Then
                 Dim currentvalue As Integer = CInt(lampsData.Substring(lampid, 1))
@@ -1678,6 +2709,7 @@ Public Class formBackglass
                     motionPathLamps(lampid) = currentvalue
                     B2SData.SetPivotTriggerState(B2SData.PivotLampIDs, lampid, currentvalue)
                     B2SData.FirePhysicsLaunchers(2, lampid, currentvalue)
+                    B2SData.PathAnimTriggerChanged(2, lampid, currentvalue)
                     If currentvalue <> 0 Then
                         If B2SData.UsedMotionPathLampIDs.ContainsKey(lampid) Then B2SData.StartMotionPaths(B2SData.UsedMotionPathLampIDs(lampid))
                         If B2SData.UsedMotionPathRemoveLampIDs.ContainsKey(lampid) Then B2SData.RemoveMotionPaths(B2SData.UsedMotionPathRemoveLampIDs(lampid))
@@ -1818,6 +2850,7 @@ Public Class formBackglass
         pivotSolenoidIDs.UnionWith(B2SData.UsedMotionPathResumeSolenoidIDs.Keys)
         pivotSolenoidIDs.UnionWith(B2SData.PivotSolenoidIDs.Keys)
         pivotSolenoidIDs.UnionWith(B2SData.GetPhysicsLauncherIDs(1))
+        pivotSolenoidIDs.UnionWith(B2SData.PathAnimTriggerIDs(1))
         For Each solenoidid As Integer In pivotSolenoidIDs
             If solenoidid < solenoidsData.Length Then
                 Dim currentvalue As Integer = CInt(solenoidsData.Substring(solenoidid, 1))
@@ -1825,6 +2858,7 @@ Public Class formBackglass
                     motionPathSolenoids(solenoidid) = currentvalue
                     B2SData.FirePhysicsLaunchers(1, solenoidid, currentvalue)
                     B2SData.SetPivotTriggerState(B2SData.PivotSolenoidIDs, solenoidid, currentvalue)
+                    B2SData.PathAnimTriggerChanged(1, solenoidid, currentvalue)
                     If currentvalue <> 0 Then
                         If B2SData.UsedMotionPathSolenoidIDs.ContainsKey(solenoidid) Then B2SData.StartMotionPaths(B2SData.UsedMotionPathSolenoidIDs(solenoidid))
                         If B2SData.UsedMotionPathRemoveSolenoidIDs.ContainsKey(solenoidid) Then B2SData.RemoveMotionPaths(B2SData.UsedMotionPathRemoveSolenoidIDs(solenoidid))
@@ -2028,6 +3062,7 @@ Public Class formBackglass
         motionTriggerIDs.UnionWith(B2SData.UsedMotionPathRemoveB2SIDs.Keys)
         motionTriggerIDs.UnionWith(B2SData.PivotB2SIDs.Keys)
         motionTriggerIDs.UnionWith(B2SData.GetPhysicsLauncherIDs(3))
+        motionTriggerIDs.UnionWith(B2SData.PathAnimTriggerIDs(3))
         For Each b2ssetid As Integer In motionTriggerIDs
             If b2ssetid < b2sSetData.Length AndAlso b2ssetid < motionPathB2SStates.Length Then
                 Dim currentvalue As Integer = Asc(b2sSetData.Substring(b2ssetid, 1))
@@ -2036,6 +3071,7 @@ Public Class formBackglass
                     motionPathB2SStates(b2ssetid) = currentvalue
                     B2SData.FirePhysicsLaunchers(3, b2ssetid, currentvalue)
                     B2SData.SetPivotTriggerState(B2SData.PivotB2SIDs, b2ssetid, currentvalue)
+                    B2SData.PathAnimTriggerChanged(3, b2ssetid, currentvalue)
                     If previousValue = 0 AndAlso currentvalue <> 0 Then
                         If B2SData.UsedMotionPathB2SIDs.ContainsKey(b2ssetid) Then
                             B2SData.StartMotionPaths(B2SData.UsedMotionPathB2SIDs(b2ssetid))
@@ -2794,9 +3830,21 @@ Public Class formBackglass
                 End If
 
                 ' get all illumination infos
-                Dim roms4Authentic As Generic.Dictionary(Of String, Integer) = New Generic.Dictionary(Of String, Integer)
-                Dim roms4Fantasy As Generic.Dictionary(Of String, Integer) = New Generic.Dictionary(Of String, Integer)
-                If topnode.SelectSingleNode("Illumination") IsNot Nothing AndAlso topnode.SelectNodes("Illumination/Bulb") IsNot Nothing Then
+                Dim illuminationNode As Xml.XmlElement = TryCast(topnode.SelectSingleNode("Illumination"), Xml.XmlElement)
+                B2SData.UnifiedLayerDeck = (illuminationNode IsNot Nothing AndAlso
+                                            illuminationNode.Attributes("UnifiedLayerDeck") IsNot Nothing AndAlso
+                                            illuminationNode.Attributes("UnifiedLayerDeck").InnerText = "1")
+                If illuminationNode IsNot Nothing AndAlso illuminationNode.Attributes("CanvasLayerPosition") IsNot Nothing Then
+                    B2SData.CanvasLayerPosition = Math.Max(0, CInt(illuminationNode.Attributes("CanvasLayerPosition").InnerText))
+                Else
+                    B2SData.CanvasLayerPosition = 0
+                End If
+                Dim dmdCanvasLayerPosition As Integer = 0
+                If illuminationNode IsNot Nothing AndAlso illuminationNode.Attributes("DMDCanvasLayerPosition") IsNot Nothing Then
+                    Integer.TryParse(illuminationNode.Attributes("DMDCanvasLayerPosition").InnerText, dmdCanvasLayerPosition)
+                End If
+                B2SData.DMDCanvasLayerPosition = Math.Max(0, dmdCanvasLayerPosition)
+                If illuminationNode IsNot Nothing AndAlso topnode.SelectNodes("Illumination/Bulb") IsNot Nothing Then
                     For Each innerNode As Xml.XmlElement In topnode.SelectNodes("Illumination/Bulb")
                         Dim parent As String = innerNode.Attributes("Parent").InnerText
                         Dim id As Integer = CInt(innerNode.Attributes("ID").InnerText)
@@ -2833,6 +3881,27 @@ Public Class formBackglass
                         If innerNode.Attributes("IsImageSnippit") IsNot Nothing Then
                             isimagesnippit = (innerNode.Attributes("IsImageSnippit").InnerText = "1")
                         End If
+                        Dim artworkPixelLighting As Boolean = (innerNode.Attributes("ArtworkPixelLighting") IsNot Nothing AndAlso
+                                                               innerNode.Attributes("ArtworkPixelLighting").InnerText = "1")
+                        Dim separateLightLayer As Boolean = (innerNode.Attributes("SeparateLightLayer") IsNot Nothing AndAlso
+                                                            innerNode.Attributes("SeparateLightLayer").InnerText = "1")
+                        Dim dynamicFrontLighting As Boolean = (innerNode.Attributes("DynamicFrontLighting") IsNot Nothing AndAlso
+                                                               innerNode.Attributes("DynamicFrontLighting").InnerText = "1")
+                        Dim dynamicFrontShowLight As Boolean = (innerNode.Attributes("DynamicFrontShowLight") IsNot Nothing AndAlso
+                                                               innerNode.Attributes("DynamicFrontShowLight").InnerText = "1")
+                        Dim dynamicFrontTargetSnippetID As Integer = 0
+                        If innerNode.Attributes("DynamicFrontTargetSnippetID") IsNot Nothing Then
+                            Integer.TryParse(innerNode.Attributes("DynamicFrontTargetSnippetID").InnerText, dynamicFrontTargetSnippetID)
+                            dynamicFrontTargetSnippetID = Math.Max(0, dynamicFrontTargetSnippetID)
+                        End If
+                        Dim dynamicFrontTargetSelectionDefined As Boolean = (innerNode.Attributes("DynamicFrontTargetSnippetIDs") IsNot Nothing)
+                        Dim dynamicFrontTargetSnippetIDs As New Generic.HashSet(Of Integer)()
+                        If dynamicFrontTargetSelectionDefined Then
+                            For Each token As String In innerNode.Attributes("DynamicFrontTargetSnippetIDs").InnerText.Split("|"c)
+                                Dim targetID As Integer = 0
+                                If Integer.TryParse(token.Trim(), targetID) AndAlso targetID > 0 Then dynamicFrontTargetSnippetIDs.Add(targetID)
+                            Next
+                        End If
                         Dim zorder As Integer = 0
                         If innerNode.Attributes("ZOrder") IsNot Nothing Then
                             zorder = CInt(innerNode.Attributes("ZOrder").InnerText)
@@ -2844,7 +3913,6 @@ Public Class formBackglass
                         Dim picboxrotationstopbehaviour As B2SPictureBox.eSnippitRotationStopBehaviour = B2SPictureBox.eSnippitRotationStopBehaviour.SpinOff
                         Dim automaticrotationcontinuous As Boolean = False
                         Dim nativerotation As Boolean = False
-                        Dim snippitbehindcanvas As Boolean = False
                         If innerNode.Attributes("SnippitType") IsNot Nothing Then
                             picboxtype = CInt(innerNode.Attributes("SnippitType").InnerText)
                             If innerNode.Attributes("SnippitRotatingSteps") IsNot Nothing Then
@@ -2899,9 +3967,6 @@ Public Class formBackglass
                                 picboxrotationstopbehaviour = CInt(innerNode.Attributes("AutomaticRotationStopBehaviour").InnerText)
                             End If
                         End If
-                        If innerNode.Attributes("SnippitBehindCanvas") IsNot Nothing Then
-                            snippitbehindcanvas = (innerNode.Attributes("SnippitBehindCanvas").InnerText = "1")
-                        End If
                         Dim motionPathDuration As Integer = 3000
                         Dim motionPathLoop As Boolean = False
                         Dim motionPathSolenoidID As Integer = 0
@@ -2937,14 +4002,36 @@ Public Class formBackglass
                         Dim externalPivotTipY As Single = 0.5F
                         Dim pivotAnimation As Boolean = False
                         Dim pivotAutomaticOscillation As Boolean = False
+                        Dim pivotPhysicsEnabled As Boolean = False
+                        Dim pivotPhysicsWeight As Single = 1.0F
+                        Dim pivotPhysicsFriction As Single = 1.25F
+                        Dim pivotPhysicsGrip As Single = 0.5F
+                        Dim pivotPhysicsResponseMode As Integer = 0
+                        Dim pivotPhysicsKnockdownAngle As Single = 90.0F
+                        Dim pivotPhysicsKnockdownDuration As Integer = 180
+                        Dim pivotPhysicsResetDelay As Integer = 1000
                         Dim pivotDownAngle As Single = 0.0F
                         Dim pivotUpAngle As Single = -30.0F
                         Dim pivotDownTrigger As String = String.Empty
                         Dim pivotUpTrigger As String = String.Empty
+                        Dim pivotStrikeTarget As String = String.Empty
+                        Dim pivotStrikeStrength As Single = 100.0F
+                        Dim pivotTriggerReverse As Boolean = False
+                        Dim pivotWeight As Boolean = False
+                        Dim pivotWeightX As Single = 0.5F
+                        Dim pivotWeightY As Single = 1.0F
+                        Dim pivotWeightStrength As Single = 50.0F
+                        Dim pivotStrikeContact As Boolean = True
+                        Dim pivotStrikeDirection As Integer = 1
                         Dim pivotTriggerType As Integer = 1
                         Dim pivotTriggerID As Integer = 0
+                        Dim pivotPositions As Integer = 0
+                        Dim pivotPositionStart As Integer = 1
+                        Dim pivotPositionDirection As Integer = 1
+                        Dim pivotPositionArc As Boolean = False
                         Dim physicsBall As Boolean = False
                         Dim physicsFlipperName As String = String.Empty
+                        Dim physicsPivotTargetNames As New List(Of String)()
                         Dim physicsBounds As RectangleF = RectangleF.Empty
                         Dim physicsGravity As Single = 650.0F
                         Dim physicsFlipperStrength As Single = 1.0F
@@ -2956,6 +4043,7 @@ Public Class formBackglass
                         Dim physicsObstacleBounces As List(Of Single) = Nothing
                         Dim physicsSwitchZones As List(Of B2SData.PhysicsSwitchZone) = Nothing
                         Dim physicsLauncher As B2SData.PhysicsLauncher = Nothing
+                        Dim physicsLauncher2 As B2SData.PhysicsLauncher = Nothing
                         If innerNode.Attributes("ExternalGridName") IsNot Nothing Then
                             externalGridName = innerNode.Attributes("ExternalGridName").InnerText.Trim()
                         End If
@@ -2974,6 +4062,15 @@ Public Class formBackglass
                         If innerNode.Attributes("ExternalPivotY") IsNot Nothing Then Single.TryParse(innerNode.Attributes("ExternalPivotY").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, externalPivotY)
                         If innerNode.Attributes("PivotAnimation") IsNot Nothing Then pivotAnimation = (innerNode.Attributes("PivotAnimation").InnerText = "1")
                         If innerNode.Attributes("PivotAutomaticOscillation") IsNot Nothing Then pivotAutomaticOscillation = (innerNode.Attributes("PivotAutomaticOscillation").InnerText = "1")
+                        If innerNode.Attributes("PivotPhysicsEnabled") IsNot Nothing Then pivotPhysicsEnabled = (innerNode.Attributes("PivotPhysicsEnabled").InnerText = "1")
+                        If pivotAnimation AndAlso pivotPhysicsEnabled Then nativerotation = True
+                        If innerNode.Attributes("PivotPhysicsWeight") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotPhysicsWeight").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotPhysicsWeight)
+                        If innerNode.Attributes("PivotPhysicsFriction") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotPhysicsFriction").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotPhysicsFriction)
+                        If innerNode.Attributes("PivotPhysicsGrip") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotPhysicsGrip").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotPhysicsGrip)
+                        If innerNode.Attributes("PivotPhysicsResponseMode") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotPhysicsResponseMode").InnerText, pivotPhysicsResponseMode)
+                        If innerNode.Attributes("PivotPhysicsKnockdownAngle") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotPhysicsKnockdownAngle").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotPhysicsKnockdownAngle)
+                        If innerNode.Attributes("PivotPhysicsKnockdownDuration") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotPhysicsKnockdownDuration").InnerText, pivotPhysicsKnockdownDuration)
+                        If innerNode.Attributes("PivotPhysicsResetDelay") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotPhysicsResetDelay").InnerText, pivotPhysicsResetDelay)
                         If innerNode.Attributes("PivotX") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotX").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, externalPivotX)
                         If innerNode.Attributes("PivotY") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotY").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, externalPivotY)
                         If innerNode.Attributes("PivotTipX") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotTipX").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, externalPivotTipX)
@@ -2983,10 +4080,29 @@ Public Class formBackglass
                         If innerNode.Attributes("PivotDuration") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotDuration").InnerText, externalPivotDuration)
                         If innerNode.Attributes("PivotDownTrigger") IsNot Nothing Then pivotDownTrigger = innerNode.Attributes("PivotDownTrigger").InnerText.Trim()
                         If innerNode.Attributes("PivotUpTrigger") IsNot Nothing Then pivotUpTrigger = innerNode.Attributes("PivotUpTrigger").InnerText.Trim()
+                        If innerNode.Attributes("PivotStrikeTarget") IsNot Nothing Then pivotStrikeTarget = innerNode.Attributes("PivotStrikeTarget").InnerText.Trim()
+                        If innerNode.Attributes("PivotStrikeStrength") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotStrikeStrength").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotStrikeStrength)
+                        If innerNode.Attributes("PivotTriggerReverse") IsNot Nothing Then pivotTriggerReverse = (innerNode.Attributes("PivotTriggerReverse").InnerText.Trim() = "1")
+                        If innerNode.Attributes("PivotWeight") IsNot Nothing Then pivotWeight = (innerNode.Attributes("PivotWeight").InnerText.Trim() = "1")
+                        If innerNode.Attributes("PivotWeightX") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotWeightX").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotWeightX)
+                        If innerNode.Attributes("PivotWeightY") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotWeightY").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotWeightY)
+                        If innerNode.Attributes("PivotWeightStrength") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PivotWeightStrength").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, pivotWeightStrength)
+                        If innerNode.Attributes("PivotStrikeContact") IsNot Nothing Then pivotStrikeContact = (innerNode.Attributes("PivotStrikeContact").InnerText.Trim() <> "0")
+                        If innerNode.Attributes("PivotStrikeDirection") IsNot Nothing AndAlso innerNode.Attributes("PivotStrikeDirection").InnerText.Trim() = "-1" Then pivotStrikeDirection = -1
                         If innerNode.Attributes("PivotTriggerType") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotTriggerType").InnerText, pivotTriggerType)
                         If innerNode.Attributes("PivotTriggerID") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotTriggerID").InnerText, pivotTriggerID)
+                        ' Positions (B2S Pro only; absent attribute = unchanged pivot).
+                        If innerNode.Attributes("PivotPositions") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotPositions").InnerText, pivotPositions)
+                        If innerNode.Attributes("PivotPositionStart") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PivotPositionStart").InnerText, pivotPositionStart)
+                        If innerNode.Attributes("PivotPositionDirection") IsNot Nothing AndAlso innerNode.Attributes("PivotPositionDirection").InnerText.Trim() = "-1" Then pivotPositionDirection = -1
+                        If innerNode.Attributes("PivotPositionArc") IsNot Nothing AndAlso innerNode.Attributes("PivotPositionArc").InnerText.Trim() = "1" Then pivotPositionArc = True
                         If innerNode.Attributes("PhysicsBall") IsNot Nothing Then physicsBall = (innerNode.Attributes("PhysicsBall").InnerText = "1")
                         If innerNode.Attributes("PhysicsFlipperName") IsNot Nothing Then physicsFlipperName = innerNode.Attributes("PhysicsFlipperName").InnerText.Trim()
+                        If innerNode.Attributes("PhysicsPivotTargetNames") IsNot Nothing Then
+                            physicsPivotTargetNames.AddRange(innerNode.Attributes("PhysicsPivotTargetNames").InnerText.Split("|"c).Select(Function(target) target.Trim()).Where(Function(target) target.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+                        ElseIf physicsFlipperName.Length > 0 Then
+                            physicsPivotTargetNames.Add(physicsFlipperName)
+                        End If
                         If innerNode.Attributes("PhysicsBounds") IsNot Nothing Then physicsBounds = ParsePhysicsBounds(innerNode.Attributes("PhysicsBounds").InnerText)
                         If innerNode.Attributes("PhysicsGravity") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsGravity").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsGravity)
                         If innerNode.Attributes("PhysicsFlipperStrength") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsFlipperStrength").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsFlipperStrength)
@@ -2999,6 +4115,12 @@ Public Class formBackglass
                         If innerNode.Attributes("PhysicsSwitchZones") IsNot Nothing Then physicsSwitchZones = ParsePhysicsSwitchZones(innerNode.Attributes("PhysicsSwitchZones").InnerText)
                         If physicsSwitchZones IsNot Nothing AndAlso innerNode.Attributes("PhysicsSwitchAngles") IsNot Nothing Then
                             ApplyPhysicsSwitchAngles(innerNode.Attributes("PhysicsSwitchAngles").InnerText, physicsSwitchZones)
+                        End If
+                        If physicsSwitchZones IsNot Nothing AndAlso innerNode.Attributes("PhysicsSwitchSoundNames") IsNot Nothing Then
+                            ApplyPhysicsSwitchSounds(innerNode.Attributes("PhysicsSwitchSoundNames").InnerText, physicsSwitchZones)
+                        End If
+                        If physicsSwitchZones IsNot Nothing AndAlso innerNode.Attributes("PhysicsSwitchSoundVolumes") IsNot Nothing Then
+                            ApplyPhysicsSwitchSoundVolumes(innerNode.Attributes("PhysicsSwitchSoundVolumes").InnerText, physicsSwitchZones)
                         End If
                         If innerNode.Attributes("PhysicsLauncherEnabled") IsNot Nothing AndAlso innerNode.Attributes("PhysicsLauncherEnabled").InnerText = "1" Then
                             physicsLauncher = New B2SData.PhysicsLauncher With {.TriggerType = 1, .Angle = -90.0F, .Strength = 900.0F}
@@ -3015,6 +4137,21 @@ Public Class formBackglass
                             If innerNode.Attributes("PhysicsLauncherRandomStrength") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncherRandomStrength").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsLauncher.RandomStrength)
                             physicsLauncher.CaptureRadius = 45.0F
                             If innerNode.Attributes("PhysicsLauncherCaptureRadius") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncherCaptureRadius").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsLauncher.CaptureRadius)
+                            ' Optional second launcher on the same ball (absent attribute = one launcher, unchanged).
+                            If innerNode.Attributes("PhysicsLauncher2Enabled") IsNot Nothing AndAlso innerNode.Attributes("PhysicsLauncher2Enabled").InnerText = "1" Then
+                                physicsLauncher2 = New B2SData.PhysicsLauncher With {.TriggerType = 1, .Angle = -90.0F, .Strength = 900.0F, .CaptureRadius = 45.0F}
+                                If innerNode.Attributes("PhysicsLauncher2TriggerType") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PhysicsLauncher2TriggerType").InnerText, physicsLauncher2.TriggerType)
+                                If innerNode.Attributes("PhysicsLauncher2TriggerID") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("PhysicsLauncher2TriggerID").InnerText, physicsLauncher2.TriggerID)
+                                Dim launcher2X As Single = launcherX, launcher2Y As Single = launcherY
+                                If innerNode.Attributes("PhysicsLauncher2X") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncher2X").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, launcher2X)
+                                If innerNode.Attributes("PhysicsLauncher2Y") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncher2Y").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, launcher2Y)
+                                physicsLauncher2.Origin = New PointF(launcher2X, launcher2Y)
+                                If innerNode.Attributes("PhysicsLauncher2Angle") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncher2Angle").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsLauncher2.Angle)
+                                If innerNode.Attributes("PhysicsLauncher2Strength") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncher2Strength").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsLauncher2.Strength)
+                                If innerNode.Attributes("PhysicsLauncher2RandomAngle") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncher2RandomAngle").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsLauncher2.RandomAngle)
+                                If innerNode.Attributes("PhysicsLauncher2RandomStrength") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncher2RandomStrength").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsLauncher2.RandomStrength)
+                                If innerNode.Attributes("PhysicsLauncher2CaptureRadius") IsNot Nothing Then Single.TryParse(innerNode.Attributes("PhysicsLauncher2CaptureRadius").InnerText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, physicsLauncher2.CaptureRadius)
+                            End If
                         End If
                         If (physicsBoundaryPaths Is Nothing OrElse physicsBoundaryPaths.Count = 0) AndAlso physicsFloorPoints IsNot Nothing AndAlso physicsFloorPoints.Count >= 2 Then
                             physicsBoundaryPaths = New List(Of List(Of PointF)) From {physicsFloorPoints}
@@ -3101,16 +4238,41 @@ Public Class formBackglass
                         Dim visible As Boolean = (CInt(innerNode.Attributes("Visible").InnerText) = 1)
                         Dim loc As Point = New Point(CInt(innerNode.Attributes("LocX").InnerText), CInt(innerNode.Attributes("LocY").InnerText))
                         Dim size As Size = New Size(CInt(innerNode.Attributes("Width").InnerText), CInt(innerNode.Attributes("Height").InnerText))
+                        Dim infinityAnimationFrame As Boolean = isimagesnippit AndAlso
+                            name.StartsWith("PA_InfinityLights", StringComparison.OrdinalIgnoreCase)
                         Dim fullResolutionAttribute As Xml.XmlAttribute = innerNode.Attributes("RuntimeSnippitImage")
-                        Dim fullResolutionSnippet As Boolean = isimagesnippit AndAlso Not nativerotation AndAlso
+                        Dim fullResolutionSnippet As Boolean = isimagesnippit AndAlso Not infinityAnimationFrame AndAlso Not nativerotation AndAlso
                             picboxtype = B2SPictureBox.ePictureBoxType.StandardImage AndAlso fullResolutionAttribute IsNot Nothing
-                        Dim image As Image = Base64ToImage(If(fullResolutionSnippet, fullResolutionAttribute.InnerText, innerNode.Attributes("Image").InnerText))
+                        Dim useRuntimeSnippetImage As Boolean = fullResolutionAttribute IsNot Nothing AndAlso
+                            (fullResolutionSnippet OrElse infinityAnimationFrame)
+                        Dim image As Image = Base64ToImage(If(useRuntimeSnippetImage, fullResolutionAttribute.InnerText, innerNode.Attributes("Image").InnerText))
+                        Dim infinityFrameSize As Size = If(image Is Nothing, Size.Empty, image.Size)
+                        Dim infinityFrameTiles As Generic.List(Of B2SPictureBox.SparseAnimationTile) = Nothing
+                        If infinityAnimationFrame AndAlso image IsNot Nothing Then
+                            infinityFrameTiles = CreateSparseInfinityFrame(image)
+                            If infinityFrameTiles IsNot Nothing AndAlso infinityFrameTiles.Count > 0 Then
+                                image.Dispose()
+                                image = Nothing
+                            End If
+                        End If
+                        Dim dynamicFrontLightField As Image = Nothing
+                        If dynamicFrontLighting AndAlso innerNode.Attributes("DynamicFrontLightField") IsNot Nothing Then
+                            dynamicFrontLightField = Base64ToImage(innerNode.Attributes("DynamicFrontLightField").InnerText)
+                        End If
                         Dim offimage As Image = Nothing
                         If innerNode.Attributes("OffImage") IsNot Nothing Then
                             offimage = Base64ToImage(innerNode.Attributes("OffImage").InnerText)
                         End If
-                        Dim preserveRollingCanvas As Boolean = (isimagesnippit AndAlso motionPathRollEnabled)
-                        If picboxtype = B2SPictureBox.ePictureBoxType.StandardImage AndAlso Not nativerotation AndAlso Not preserveRollingCanvas AndAlso Not fullResolutionSnippet Then
+                        ' B2S Pro Path Animation: only for an image snippet that has no
+                        ' other movement. Like a rolling ball, its canvas is not cropped
+                        ' so the authored center stays the path's reference point.
+                        Dim snippetPathAnim As PathAnimSettings = Nothing
+                        If isimagesnippit AndAlso Not nativerotation AndAlso Not pivotAnimation AndAlso
+                           (motionPathPoints Is Nothing OrElse motionPathPoints.Count < 2) Then
+                            snippetPathAnim = PathAnimSettings.ReadFrom(innerNode)
+                        End If
+                        Dim preserveRollingCanvas As Boolean = (isimagesnippit AndAlso motionPathRollEnabled) OrElse snippetPathAnim IsNot Nothing
+                        If image IsNot Nothing AndAlso picboxtype = B2SPictureBox.ePictureBoxType.StandardImage AndAlso Not nativerotation AndAlso Not preserveRollingCanvas AndAlso Not fullResolutionSnippet Then
                             ' Events of overlapping pictures get merged #76, crop image transparency
                             image = CropImageToTransparency(image, offimage, loc, size)
                         End If
@@ -3138,15 +4300,37 @@ Public Class formBackglass
                         picbox.FlasherPulseDuration = flasherPulseDuration
                         picbox.DualMode = dualmode
                         picbox.BackgroundImage = image
+                        If infinityFrameTiles IsNot Nothing AndAlso infinityFrameTiles.Count > 0 Then
+                            picbox.SetSparseAnimationFrame(infinityFrameTiles, infinityFrameSize)
+                        End If
                         picbox.OffImage = offimage
                         picbox.IsImageSnippit = isimagesnippit
+                        picbox.ArtworkPixelLighting = artworkPixelLighting
+                        picbox.SeparateLightLayer = separateLightLayer
+                        picbox.DynamicFrontLighting = dynamicFrontLighting AndAlso dynamicFrontLightField IsNot Nothing
+                        picbox.DynamicFrontShowLight = picbox.DynamicFrontLighting AndAlso dynamicFrontShowLight
+                        picbox.DynamicFrontTargetSnippetID = dynamicFrontTargetSnippetID
+                        picbox.DynamicFrontTargetSelectionDefined = dynamicFrontTargetSelectionDefined
+                        picbox.DynamicFrontTargetSnippetIDs.Clear()
+                        picbox.DynamicFrontTargetSnippetIDs.UnionWith(dynamicFrontTargetSnippetIDs)
+                        picbox.DynamicFrontLightField = dynamicFrontLightField
+                        If picbox.DynamicFrontLighting Then
+                            If innerNode.Attributes("DynamicLightExposure") IsNot Nothing Then picbox.DynamicLightExposure = Math.Max(0, Math.Min(1600, CInt(innerNode.Attributes("DynamicLightExposure").InnerText)))
+                            If innerNode.Attributes("DynamicLightColor") IsNot Nothing Then picbox.DynamicLightColor = String2Color(innerNode.Attributes("DynamicLightColor").InnerText)
+                            If innerNode.Attributes("DynamicFlasherStyle") IsNot Nothing Then picbox.DynamicFlasherStyle = CInt(innerNode.Attributes("DynamicFlasherStyle").InnerText)
+                            If innerNode.Attributes("DynamicSaturation") IsNot Nothing Then picbox.DynamicSaturation = Math.Max(0, Math.Min(200, CInt(innerNode.Attributes("DynamicSaturation").InnerText)))
+                            If innerNode.Attributes("DynamicHighlightProtection") IsNot Nothing Then picbox.DynamicHighlightProtection = Math.Max(0, Math.Min(100, CInt(innerNode.Attributes("DynamicHighlightProtection").InnerText)))
+                            If innerNode.Attributes("DynamicDarkAreaLift") IsNot Nothing Then picbox.DynamicDarkAreaLift = Math.Max(0, Math.Min(100, CInt(innerNode.Attributes("DynamicDarkAreaLift").InnerText)))
+                            If innerNode.Attributes("DynamicTransmissionContrast") IsNot Nothing Then picbox.DynamicTransmissionContrast = Math.Max(0, Math.Min(300, CInt(innerNode.Attributes("DynamicTransmissionContrast").InnerText)))
+                            If innerNode.Attributes("DynamicLightTemperature") IsNot Nothing Then picbox.DynamicLightTemperature = Math.Max(2000, Math.Min(6500, CInt(innerNode.Attributes("DynamicLightTemperature").InnerText)))
+                        End If
                         ' This image retains source pixels and the complete authored rectangle.
                         picbox.HasFullResolutionSnippet = fullResolutionSnippet
                         ' Pivot artwork must use the background's X/Y scaling so its saved
                         ' editor placement stays exact. A ball keeps a round visual while
                         ' its center follows those same scaled coordinates.
                         picbox.PreservePhysicsArtworkAspect = physicsBall
-                        picbox.PreservePhysicsArtworkArea = physicsBall AndAlso motionPathGravityDrop
+                        picbox.PreservePhysicsArtworkArea = physicsBall
                         If physicsBall AndAlso innerNode.Attributes("PhysicsSelectionMaskData") IsNot Nothing Then
                             Dim physicsMaskSize As Size = Size.Empty
                             picbox.PhysicsSelectionMaskAlpha = DecodePhysicsSelectionMask(innerNode.Attributes("PhysicsSelectionMaskData").InnerText,
@@ -3163,7 +4347,18 @@ Public Class formBackglass
                         picbox.RotationPivotY = If(pivotAnimation, externalPivotY, Math.Max(0.0F, Math.Min(1.0F, externalPivotY)))
                         picbox.RotationTipX = Math.Max(0.0F, Math.Min(1.0F, externalPivotTipX))
                         picbox.RotationTipY = Math.Max(0.0F, Math.Min(1.0F, externalPivotTipY))
-                        picbox.BehindCanvas = snippitbehindcanvas
+                        picbox.PivotPhysicsEnabled = pivotPhysicsEnabled AndAlso pivotAnimation
+                        picbox.PivotPhysicsWeight = Math.Max(0.1F, Math.Min(100.0F, pivotPhysicsWeight))
+                        picbox.PivotPhysicsFriction = Math.Max(0.0F, Math.Min(20.0F, pivotPhysicsFriction))
+                        picbox.PivotPhysicsGrip = Math.Max(0.0F, Math.Min(1.0F, pivotPhysicsGrip))
+                        picbox.PivotPhysicsResponseMode = Math.Max(0, Math.Min(2, pivotPhysicsResponseMode))
+                        picbox.PivotPhysicsKnockdownAngle = Math.Max(-360.0F, Math.Min(360.0F, pivotPhysicsKnockdownAngle))
+                        picbox.PivotPhysicsKnockdownDuration = Math.Max(10, Math.Min(5000, pivotPhysicsKnockdownDuration))
+                        picbox.PivotPhysicsResetDelay = Math.Max(0, Math.Min(30000, pivotPhysicsResetDelay))
+                        picbox.PivotWeightEnabled = pivotWeight AndAlso picbox.PivotPhysicsEnabled
+                        picbox.PivotWeightArm = New PointF((pivotWeightX - externalPivotX) * picbox.Width, (pivotWeightY - externalPivotY) * picbox.Height)
+                        picbox.PivotWeightStrength = Math.Max(1.0F, Math.Min(100.0F, pivotWeightStrength))
+                        If pivotAnimation AndAlso image IsNot Nothing Then picbox.ConfigurePhysicsCollisionOutline(image)
                         picbox.MotionPathDuration = motionPathDuration
                         picbox.MotionPathLoop = motionPathLoop
                         If innerNode.Attributes("MotionPathSwitchID") IsNot Nothing Then picbox.MotionPathSwitchID = Math.Max(0, Math.Min(255, CInt(innerNode.Attributes("MotionPathSwitchID").InnerText)))
@@ -3197,6 +4392,10 @@ Public Class formBackglass
                         End If
                         If motionPathExitPoints IsNot Nothing AndAlso motionPathExitPoints.Count >= 2 Then picbox.MotionPathExitPoints.AddRange(motionPathExitPoints)
                         B2SData.RegisterMotionPathSequence(picbox)
+                        If snippetPathAnim IsNot Nothing AndAlso IsOnBackglass Then
+                            picbox.PathAnim = snippetPathAnim
+                            B2SData.PathAnimPictures.Add(picbox)
+                        End If
                         picbox.ZOrder = zorder
                         picbox.PictureBoxType = picboxtype
                         If IsOnBackglass Then
@@ -3208,16 +4407,6 @@ Public Class formBackglass
                             If zorder > 0 Then
                                 B2SData.UseZOrder = True
                                 B2SData.ZOrderImages.Add(picbox)
-                            End If
-                            ' add info to rom collection
-                            If Not pivotAnimation AndAlso romid > 0 AndAlso picboxtype = B2SPictureBox.ePictureBoxType.StandardImage AndAlso Not nativerotation AndAlso romidtype <> B2SBaseBox.eRomIDType.Mech AndAlso romidtype <> B2SBaseBox.eRomIDType.Switch Then
-                                Dim key As String = If(rominverted, "I", "") & Choose(romidtype, "L", "S", "GI") & romid.ToString() & "|" & romidvalue.ToString()
-                                If picbox.DualMode = B2SData.eDualMode.Both OrElse picbox.DualMode = B2SData.eDualMode.Authentic Then
-                                    If roms4Authentic.ContainsKey(key) Then roms4Authentic(key) += size.Width * size.Height Else roms4Authentic.Add(key, size.Width * size.Height)
-                                End If
-                                If picbox.DualMode = B2SData.eDualMode.Both OrElse picbox.DualMode = B2SData.eDualMode.Fantasy Then
-                                    If roms4Fantasy.ContainsKey(key) Then roms4Fantasy(key) += size.Width * size.Height Else roms4Fantasy.Add(key, size.Width * size.Height)
-                                End If
                             End If
                         Else
                             If Not B2SSettings.HideB2SDMD Then
@@ -3247,16 +4436,31 @@ Public Class formBackglass
                         If pivotAnimation Then
                             picbox.RotationPivotX = externalPivotX
                             picbox.RotationPivotY = externalPivotY
-                            If pivotTriggerType = 0 Then
-                                B2SData.RegisterSingleImagePivot(picbox, "Pivot:" & name, pivotDownTrigger, pivotDownAngle, pivotUpTrigger, pivotUpAngle, externalPivotDuration)
-                            Else
-                                B2SData.RegisterPivotTrigger(picbox, pivotTriggerType, pivotTriggerID, pivotDownAngle, pivotUpAngle, externalPivotDuration, pivotAutomaticOscillation)
+                            B2SData.RegisterPivotPicture(picbox)
+                            ' A collision-driven pivot is stationary until its linked physics ball
+                            ' transfers angular impulse. Legacy scripted pivots retain their existing
+                            ' command/ROM registration path unchanged.
+                            If Not picbox.PivotPhysicsEnabled Then
+                                If pivotPositions >= 2 AndAlso (pivotTriggerType = 1 OrElse pivotTriggerType = 2 OrElse pivotTriggerType = 3 OrElse pivotTriggerType = 5) Then
+                                    B2SData.RegisterPivotPositions(picbox, pivotTriggerType, pivotTriggerID, pivotPositions, pivotPositionStart, pivotPositionDirection, externalPivotDuration,
+                                                                   pivotPositionArc, pivotDownAngle, pivotUpAngle)
+                                ElseIf pivotTriggerType = 0 Then
+                                    B2SData.RegisterSingleImagePivot(picbox, "Pivot:" & name, pivotDownTrigger, pivotDownAngle, pivotUpTrigger, pivotUpAngle, externalPivotDuration)
+                                Else
+                                    picbox.PivotTriggerReverse = pivotTriggerReverse AndAlso pivotTriggerType <> 4
+                                    B2SData.RegisterPivotTrigger(picbox, pivotTriggerType, pivotTriggerID, pivotDownAngle, pivotUpAngle, externalPivotDuration, pivotAutomaticOscillation)
+                                End If
+                            End If
+                            ' Optional pivot-to-pivot strike (B2S Pro files only; absent attribute = unchanged).
+                            If pivotStrikeTarget.Length > 0 Then
+                                B2SData.RegisterPivotStrike(picbox, pivotStrikeTarget, pivotStrikeStrength, pivotStrikeContact,
+                                                            pivotStrikeDirection, If(pivotUpAngle < pivotDownAngle, -1, 1))
                             End If
                         End If
                         If physicsBall AndAlso Not physicsBounds.IsEmpty Then
                             B2SData.RegisterPhysicsBall(picbox, physicsFlipperName, physicsBounds, physicsGravity,
                                                         physicsFlipperStrength, physicsBoundaryBounce, physicsBoundaryPaths, physicsObstacles, physicsSwitchZones, physicsLauncher,
-                                                        physicsBoundarySegmentBounces, physicsObstacleBounces)
+                                                        physicsBoundarySegmentBounces, physicsObstacleBounces, physicsPivotTargetNames, physicsLauncher2)
                         End If
                         If picbox.MotionPathPoints.Count >= 2 AndAlso motionPathSolenoidID > 0 Then
                             If Not B2SData.UsedMotionPathSolenoidIDs.ContainsKey(motionPathSolenoidID) Then
@@ -3314,11 +4518,9 @@ Public Class formBackglass
                             picbox.SetNativeMechPosition(0)
                         ElseIf picboxrotatesteps > 0 AndAlso Not nativerotation Then
                             If picboxtype = B2SPictureBox.ePictureBoxType.SelfRotatingImage AndAlso B2SData.RotatingImages.Count = 0 Then
-                                Me.rotateSteps = picboxrotatesteps
                                 Me.rotateTimerInterval = picboxrotateinterval
                                 RotateImage(picbox, picboxrotatesteps, picboxrotationdirection, B2SPictureBox.ePictureBoxType.SelfRotatingImage)
                             ElseIf picboxtype = B2SPictureBox.ePictureBoxType.MechRotatingImage AndAlso B2SData.RotatingImages.Count = 0 Then
-                                Me.rotateSteps = picboxrotatesteps
                                 RotateImage(picbox, picboxrotatesteps, picboxrotationdirection, B2SPictureBox.ePictureBoxType.MechRotatingImage, romidtype, romid)
                             End If
                         End If
@@ -3339,12 +4541,21 @@ Public Class formBackglass
 
                         Dim parent As String = innerNode.Attributes("Parent").InnerText
                         Dim id As Integer = CInt(innerNode.Attributes("ID").InnerText)
+                        Dim scoreZOrder As Integer = 0
+                        If innerNode.Attributes("ZOrder") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("ZOrder").InnerText, scoreZOrder)
                         Dim setid As Integer = 0
                         If innerNode.Attributes("ReelIlluImageSet") IsNot Nothing Then
                             setid = CInt(innerNode.Attributes("ReelIlluImageSet").InnerText)
                         End If
                         Dim reeltype As String = innerNode.Attributes("ReelType").InnerText
                         Dim keepDigitAspect As Boolean = innerNode.Attributes("KeepDigitAspect") IsNot Nothing AndAlso innerNode.Attributes("KeepDigitAspect").InnerText = "1"
+                        Dim reelDigitWidth As Integer = 0
+                        If innerNode.Attributes("ReelDigitWidth") IsNot Nothing Then Integer.TryParse(innerNode.Attributes("ReelDigitWidth").InnerText, reelDigitWidth)
+                        reelDigitWidth = Math.Max(0, reelDigitWidth)
+                        ' B2S Pro "Digits only" reel: see-through paper, no 3D look, the layers behind drawn in.
+                        Dim digitsOnly As Boolean = B2SData.UnifiedLayerDeck AndAlso innerNode.Attributes("ReelDigitsOnly") IsNot Nothing AndAlso innerNode.Attributes("ReelDigitsOnly").InnerText = "1"
+                        Dim digitsColor As Color = Color.Empty
+                        If digitsOnly AndAlso innerNode.Attributes("ReelDigitsColor") IsNot Nothing Then digitsColor = String2Color(innerNode.Attributes("ReelDigitsColor").InnerText)
                         Dim reellitcolor As Color = String2Color(innerNode.Attributes("ReelLitColor").InnerText)
                         Dim reeldarkcolor As Color = String2Color(innerNode.Attributes("ReelDarkColor").InnerText)
                         Dim d7glow As Single = CSng(innerNode.Attributes("Glow").InnerText) / 100
@@ -3356,21 +4567,38 @@ Public Class formBackglass
                         If innerNode.Attributes("DisplayState") IsNot Nothing Then
                             hidden = (CInt(innerNode.Attributes("DisplayState").InnerText) = 1)
                         End If
-                        Dim behindCanvas As Boolean = False
-                        If innerNode.Attributes("BehindCanvas") IsNot Nothing Then
-                            behindCanvas = (innerNode.Attributes("BehindCanvas").InnerText = "1")
-                        End If
                         Dim reel3DEnabled As Boolean = False
                         Dim reel3DBrightness As Integer = 100
                         Dim reel3DTemperature As Integer = 4000
                         Dim reel3DDepth As Integer = 100
                         Dim reel3DGlass As Integer = 55
+                        Dim reel3DStyle As Integer = 0
+                        Dim reel3DCurve As Integer = 100
+                        Dim reel3DShadow As Integer = 100
+                        Dim reel3DGlassStyle As Integer = 0
                         If innerNode.Attributes("Reel3DEnabled") IsNot Nothing Then reel3DEnabled = (innerNode.Attributes("Reel3DEnabled").InnerText = "1")
                         Dim parsedReel3DValue As Integer
                         If innerNode.Attributes("Reel3DBrightness") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DBrightness").InnerText, parsedReel3DValue) Then reel3DBrightness = parsedReel3DValue
                         If innerNode.Attributes("Reel3DTemperature") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DTemperature").InnerText, parsedReel3DValue) Then reel3DTemperature = parsedReel3DValue
                         If innerNode.Attributes("Reel3DDepth") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DDepth").InnerText, parsedReel3DValue) Then reel3DDepth = parsedReel3DValue
                         If innerNode.Attributes("Reel3DGlass") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DGlass").InnerText, parsedReel3DValue) Then reel3DGlass = parsedReel3DValue
+                        ' B2S Pro Realistic reel style (absent = Classic, the original 3D look)
+                        If innerNode.Attributes("Reel3DStyle") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DStyle").InnerText, parsedReel3DValue) Then reel3DStyle = Math.Max(0, Math.Min(ReelBehindGlass.Style, parsedReel3DValue))
+                        ' B2S Pro reel glass sliders (the Reel Glass Lab), used by every reel style.
+                        ' Absent = the lab defaults for Behind glass, otherwise neutral (no change).
+                        Dim behindGlassSettings As ReelBehindGlass.Settings = ReelBehindGlass.Settings.ReadFrom(innerNode, If(reel3DStyle = ReelBehindGlass.Style, New ReelBehindGlass.Settings(), ReelBehindGlass.Settings.Neutral()))
+                        If innerNode.Attributes("Reel3DCurve") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DCurve").InnerText, parsedReel3DValue) Then reel3DCurve = Math.Max(0, Math.Min(ReelRealistic.MaximumCurve, parsedReel3DValue))
+                        If innerNode.Attributes("Reel3DShadow") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DShadow").InnerText, parsedReel3DValue) Then reel3DShadow = Math.Max(0, Math.Min(200, parsedReel3DValue))
+                        ' B2S Pro soft glass (absent = the original reflection lines)
+                        If innerNode.Attributes("Reel3DGlassStyle") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DGlassStyle").InnerText, parsedReel3DValue) Then reel3DGlassStyle = Math.Max(0, Math.Min(ReelGlass.MaximumStyle, parsedReel3DValue))
+                        ' B2S Pro reel dividers (0 = off; only written by the Designer when on).
+                        Dim reel3DDividerWidth As Integer = 0
+                        If innerNode.Attributes("Reel3DDividers") IsNot Nothing AndAlso innerNode.Attributes("Reel3DDividers").InnerText = "1" Then
+                            reel3DDividerWidth = ReelDivider.DefaultWidth
+                            If innerNode.Attributes("Reel3DDividerWidth") IsNot Nothing AndAlso Integer.TryParse(innerNode.Attributes("Reel3DDividerWidth").InnerText, parsedReel3DValue) Then
+                                reel3DDividerWidth = Math.Max(ReelDivider.MinimumWidth, Math.Min(ReelDivider.MaximumWidth, parsedReel3DValue))
+                            End If
+                        End If
                         reel3DBrightness = Math.Max(0, Math.Min(400, reel3DBrightness))
                         reel3DTemperature = Math.Max(2000, Math.Min(6500, reel3DTemperature))
                         reel3DDepth = Math.Max(0, Math.Min(200, reel3DDepth))
@@ -3439,6 +4667,10 @@ Public Class formBackglass
                             ' add some self rendered Dream7 LED segments
                             Dim led As Dream7Display = New Dream7Display()
                             led.Name = "LEDDisplay" & id.ToString()
+                            led.UnifiedLayerZOrder = scoreZOrder
+                            If B2SData.UnifiedLayerDeck Then
+                                led.UnifiedLayerOverlay = Sub(control As Control, args As PaintEventArgs) DrawUnifiedLayersAboveScore(control, DirectCast(control, Dream7Display).UnifiedLayerZOrder, args)
+                            End If
                             led.Location = loc
                             led.Size = size
                             Select Case ledtype
@@ -3504,6 +4736,12 @@ Public Class formBackglass
 
 
 
+                            ' B2S Pro: rotation and perspective set in the Designer (Nothing = straight on).
+                            Dim dream7Transform As ScoreTransform = If(B2SData.UnifiedLayerDeck, ScoreTransform.Read(innerNode), Nothing)
+                            If dream7Transform IsNot Nothing Then
+                                led.ApplyScoreTransform(dream7Transform.DisplayQuad(New RectangleF(loc.X + 1, loc.Y, size.Width, size.Height)))
+                            End If
+
                             ' add control to parent
                             If isOnBackglass Then
                                 'led.Type = B2SBaseBox.eType.OnBackglass
@@ -3518,7 +4756,7 @@ Public Class formBackglass
                                     B2SData.LEDDisplays.Add(led.Name, led)
                                 End If
                             End If
-                            led.BringToFront()
+                            If Not B2SData.UnifiedLayerDeck Then led.BringToFront()
                             led.Visible = isDream7LEDs AndAlso Not hidden
                             ' add digit location info
                             For i = 0 To digits - 1
@@ -3530,8 +4768,12 @@ Public Class formBackglass
                                 dream7index += 1
                                 If dream7b2sstartdigit > 0 Then dream7b2sstartdigit += 1
                             Next
-                            ' add LED area
-                            B2SData.LEDAreas.Add("LEDArea" & id.ToString(), New B2SData.LEDAreaInfo(New Rectangle(loc, size), Not isOnBackglass))
+                            ' add LED area (the backglass skips painting under it). A rotated or
+                            ' perspective display no longer covers its flat rectangle; its control
+                            ' region covers only the display, so no area is excluded for it.
+                            If dream7Transform Is Nothing Then
+                                B2SData.LEDAreas.Add("LEDArea" & id.ToString(), New B2SData.LEDAreaInfo(New Rectangle(loc, size), Not isOnBackglass))
+                            End If
                             ' add or update player info collection
                             If b2splayerno > 0 Then
                                 B2SData.IsAPlayerAdded = True
@@ -3544,6 +4786,17 @@ Public Class formBackglass
 
                         ' create reel or led boxes
                         Dim width As Integer = CInt((size.Width - (digits - 1) * spacing / 2) / digits)
+                        ' Reel divider centres in display pixels, from the same digit
+                        ' positions as the boxes below (x - loc.X).
+                        Dim reel3DDividerCenters As Double() = Nothing
+                        If reel3DEnabled AndAlso reel3DDividerWidth > 0 AndAlso digits > 1 Then
+                            Dim digitLefts(digits - 1) As Double
+                            For d As Integer = 1 To digits
+                                Dim digitX As Integer = loc.X + ((d - 1) * (width + spacing / 2))
+                                digitLefts(d - 1) = digitX - loc.X
+                            Next
+                            reel3DDividerCenters = ReelDivider.Centers(digitLefts, width)
+                        End If
                         For i As Integer = 1 To digits
                             Dim x As Integer = loc.X + ((i - 1) * (width + spacing / 2))
                             If isRenderedLEDs OrElse isDream7LEDs Then
@@ -3552,11 +4805,25 @@ Public Class formBackglass
                                 led.ID = If(b2sstartdigit > 0, b2sstartdigit, renderedandreelindex)
                                 led.DisplayID = id
                                 led.Name = "LEDBox" & led.ID.ToString()
+                                led.UnifiedLayerZOrder = scoreZOrder
+                                If B2SData.UnifiedLayerDeck Then
+                                    led.UnifiedLayerOverlay = Sub(control As Control, args As PaintEventArgs) DrawUnifiedLayersAboveScore(control, DirectCast(control, B2SLEDBox).UnifiedLayerZOrder, args)
+                                End If
                                 led.StartDigit = startdigit
                                 led.Digits = digits
                                 led.Hidden = hidden
                                 led.Location = New Point(x, loc.Y)
                                 led.Size = New Size(width, size.Height)
+                                ' B2S Pro: rotation and perspective set in the Designer (Nothing = straight on).
+                                Dim ledTransform As ScoreTransform = If(B2SData.UnifiedLayerDeck, ScoreTransform.Read(innerNode), Nothing)
+                                If ledTransform IsNot Nothing Then
+                                    ' Same digit slices as the reels (see the reel branch below).
+                                    Dim displayQuad As PointF() = ledTransform.DisplayQuad(New RectangleF(loc.X + 1, loc.Y, size.Width, size.Height))
+                                    Dim u0 As Single = (1.0F + (i - 1) * (width + spacing / 2.0F)) / size.Width
+                                    Dim u1 As Single = Math.Min(1.0F, u0 + width / CSng(size.Width))
+                                    Dim v0 As Single = 1.0F / size.Height
+                                    led.ApplyScoreTransform(ScoreTransform.SubQuad(displayQuad, u0, u1, v0, 1.0F))
+                                End If
                                 Select Case ledtype
                                     Case "7", "8"
                                         led.LEDType = B2SLED.eLEDType.LED8
@@ -3585,7 +4852,7 @@ Public Class formBackglass
                                     End If
                                 End If
                                 B2SData.ScoreMaxDigit = led.ID
-                                led.BringToFront()
+                                If Not B2SData.UnifiedLayerDeck Then led.BringToFront()
                                 led.Visible = isRenderedLEDs AndAlso Not hidden
                                 ' add LED area
                                 'B2SData.LEDAreas.Add("LEDArea" & id.ToString(), New B2SData.LEDAreaInfo(New Rectangle(loc, size), Not isOnBackglass))
@@ -3611,22 +4878,57 @@ Public Class formBackglass
                                 reel.DisplayID = id
                                 reel.SetID = setid
                                 reel.Name = "ReelBox" & reel.ID.ToString()
+                                reel.UnifiedLayerZOrder = scoreZOrder
+                                If B2SData.UnifiedLayerDeck Then
+                                    reel.UnifiedLayerOverlay = Sub(control As Control, args As PaintEventArgs) DrawUnifiedLayersAboveScore(control, DirectCast(control, B2SReelBox).UnifiedLayerZOrder, args)
+                                End If
                                 reel.StartDigit = startdigit
                                 reel.Digits = digits
                                 reel.RomID = romid
                                 reel.RomIDType = romidtype
                                 reel.RomIDValue = romidvalue
-                                reel.BehindCanvas = behindCanvas
                                 reel.KeepDigitAspect = keepDigitAspect
-                                reel.Reel3DEnabled = reel3DEnabled
+                                reel.ReelDigitWidth = reelDigitWidth
+                                reel.Reel3DEnabled = reel3DEnabled AndAlso Not digitsOnly
+                                reel.DigitsOnly = digitsOnly
+                                reel.DigitsColor = digitsColor
+                                If digitsOnly Then
+                                    reel.UnifiedLayerUnderlay = Sub(control As Control, args As PaintEventArgs) DrawUnifiedLayersBelowScore(control, DirectCast(control, B2SReelBox).UnifiedLayerZOrder, args)
+                                End If
                                 reel.Reel3DBrightness = reel3DBrightness
                                 reel.Reel3DTemperature = reel3DTemperature
                                 reel.Reel3DDepth = reel3DDepth
                                 reel.Reel3DGlass = reel3DGlass
+                                reel.Reel3DStyle = reel3DStyle
+                                reel.Reel3DCurve = reel3DCurve
+                                reel.Reel3DShadow = reel3DShadow
+                                reel.Reel3DGlassStyle = reel3DGlassStyle
+                                reel.BehindGlass = behindGlassSettings
+                                If reel3DDividerCenters IsNot Nothing Then
+                                    reel.Reel3DDividerWidth = reel3DDividerWidth
+                                    reel.Reel3DDividerCenters = reel3DDividerCenters
+                                End If
                                 reel.Reel3DDisplayWidth = size.Width
                                 reel.Reel3DDisplayOffsetX = x - loc.X
+                                reel.ReelDesignSize = New Size(width, size.Height)
                                 reel.Location = New Point(x, loc.Y)
                                 reel.Size = New Size(width, size.Height)
+                                ' B2S Pro: rotation and perspective set in the Designer (Nothing = straight on).
+                                Dim scoreTransform As ScoreTransform = If(B2SData.UnifiedLayerDeck, ScoreTransform.Read(innerNode), Nothing)
+                                If scoreTransform IsNot Nothing Then
+                                    ' Same layout as the Designer: each digit is a slice of the
+                                    ' score rectangle (drawn from x = 1, y = 1) mapped onto its quad.
+                                    Dim displayQuad As PointF() = scoreTransform.DisplayQuad(New RectangleF(loc.X + 1, loc.Y, size.Width, size.Height))
+                                    Dim u0 As Single = (1.0F + (i - 1) * (width + spacing / 2.0F)) / size.Width
+                                    Dim u1 As Single = Math.Min(1.0F, u0 + width / CSng(size.Width))
+                                    Dim v0 As Single = 1.0F / size.Height
+                                    reel.ApplyScoreTransform(ScoreTransform.SubQuad(displayQuad, u0, u1, v0, 1.0F))
+                                    ' The strip up to the next digit (its 3D window overlay is drawn by the backglass).
+                                    If i < digits Then
+                                        Dim nextU0 As Single = Math.Min(1.0F, (1.0F + i * (width + spacing / 2.0F)) / size.Width)
+                                        If nextU0 > u1 Then reel.Reel3DGapDesignQuad = ScoreTransform.SubQuad(displayQuad, u1, nextU0, v0, 1.0F)
+                                    End If
+                                End If
                                 reel.ReelType = reeltype.Substring(0, reeltype.Length - 2)
                                 reel.ScoreType = b2sscoretype
                                 reel.SoundName = soundName
@@ -3647,7 +4949,7 @@ Public Class formBackglass
                                     End If
                                 End If
                                 B2SData.ScoreMaxDigit = reel.ID
-                                reel.BringToFront()
+                                If Not B2SData.UnifiedLayerDeck Then reel.BringToFront()
                                 reel.Visible = Not hidden
                                 ' add or update reel display
                                 If Not B2SData.ReelDisplays.ContainsKey(id) Then
@@ -3682,6 +4984,7 @@ Public Class formBackglass
                         dream7index = renderedandreelindex
 
                     Next
+                    ApplyUnifiedScoreControlOrder()
 #If B2S = "EXE" Then
                     ' write player info into registry
                     For Each controls As KeyValuePair(Of Integer, B2SPlayer.ControlCollection) In B2SData.Players
@@ -3885,85 +5188,6 @@ Public Class formBackglass
                         End If
                     End If
 
-#If mergeBulbs Then
-                    ' look for the largest bulb amount
-                        Dim topSize4Authentic As Integer = 0
-                    Dim topkey4Authentic As String = String.Empty
-                        Dim secondSize4Authentic As Integer = 0
-                    Dim secondkey4Authentic As String = String.Empty
-                    For Each romsize As KeyValuePair(Of String, Integer) In roms4Authentic
-                            If romsize.Value > secondSize4Authentic Then
-                                secondSize4Authentic = romsize.Value
-                                secondkey4Authentic = romsize.Key.Split("|")(0)
-                        End If
-                            If romsize.Value > topSize4Authentic Then
-                                secondSize4Authentic = topSize4Authentic
-                            secondkey4Authentic = topkey4Authentic
-                                topSize4Authentic = romsize.Value
-                                topkey4Authentic = romsize.Key.Split("|")(0)
-                        End If
-                    Next
-                    Dim top4Fantasy As Integer = 0
-                    Dim topkey4Fantasy As String = String.Empty
-                        Dim secondSize4Fantasy As Integer = 0
-                    Dim secondkey4Fantasy As String = String.Empty
-                    If B2SData.DualBackglass Then
-                        For Each romsize As KeyValuePair(Of String, Integer) In roms4Fantasy
-                                If romsize.Value > secondSize4Fantasy Then
-                                    secondSize4Fantasy = romsize.Value
-                                    secondkey4Fantasy = romsize.Key.Split("|")(0)
-                            End If
-                            If romsize.Value > top4Fantasy Then
-                                    secondSize4Fantasy = top4Fantasy
-                                secondkey4Fantasy = topkey4Fantasy
-                                top4Fantasy = romsize.Value
-                                topkey4Fantasy = romsize.Key.Split("|")(0)
-                            End If
-                        Next
-                    End If
-
-                    ' maybe draw some light images for pretty fast image changing
-                        If topSize4Authentic >= minSize4Image Then
-                        ' create some light images
-                        If TopLightImage4Authentic Is Nothing Then
-                            TopLightImage4Authentic = CreateLightImage(DarkImage4Authentic, B2SData.eDualMode.Authentic, topkey4Authentic, , TopRomID4Authentic, TopRomIDType4Authentic, TopRomInverted4Authentic)
-                                If secondSize4Authentic > minSize4Image Then
-                                SecondLightImage4Authentic = CreateLightImage(DarkImage4Authentic, B2SData.eDualMode.Authentic, secondkey4Authentic, , SecondRomID4Authentic, SecondRomIDType4Authentic, SecondRomInverted4Authentic)
-                                TopAndSecondLightImage4Authentic = CreateLightImage(DarkImage4Authentic, B2SData.eDualMode.Authentic, topkey4Authentic, secondkey4Authentic)
-                            End If
-                        Else
-                            SecondLightImage4Authentic = CreateLightImage(DarkImage4Authentic, B2SData.eDualMode.Authentic, topkey4Authentic, , SecondRomID4Authentic, SecondRomIDType4Authentic, SecondRomInverted4Authentic)
-                            TopAndSecondLightImage4Authentic = CreateLightImage(TopLightImage4Authentic, B2SData.eDualMode.Authentic, topkey4Authentic)
-                        End If
-                    End If
-                    If B2SData.DualBackglass AndAlso top4Fantasy >= minSize4Image Then
-                        ' create some light images
-                        If TopLightImage4Fantasy Is Nothing Then
-                            TopLightImage4Fantasy = CreateLightImage(DarkImage4Fantasy, B2SData.eDualMode.Fantasy, topkey4Fantasy, , TopRomID4Fantasy, TopRomIDType4Fantasy, TopRomInverted4Fantasy)
-                                If secondSize4Fantasy > minSize4Image Then
-                                SecondLightImage4Fantasy = CreateLightImage(DarkImage4Fantasy, B2SData.eDualMode.Fantasy, secondkey4Fantasy, , SecondRomID4Fantasy, SecondRomIDType4Fantasy, SecondRomInverted4Fantasy)
-                                TopAndSecondLightImage4Fantasy = CreateLightImage(DarkImage4Fantasy, B2SData.eDualMode.Fantasy, topkey4Fantasy, secondkey4Fantasy)
-                            End If
-                        Else
-                            SecondLightImage4Fantasy = CreateLightImage(DarkImage4Fantasy, B2SData.eDualMode.Fantasy, topkey4Fantasy, , SecondRomID4Fantasy, SecondRomIDType4Fantasy, SecondRomInverted4Fantasy)
-                            TopAndSecondLightImage4Fantasy = CreateLightImage(TopLightImage4Fantasy, B2SData.eDualMode.Fantasy, topkey4Fantasy)
-                        End If
-                    End If
-                    B2SData.UsedTopRomIDType4Authentic = TopRomIDType4Authentic
-                    B2SData.UsedSecondRomIDType4Authentic = SecondRomIDType4Authentic
-                    If B2SData.DualBackglass Then
-                        B2SData.UsedTopRomIDType4Fantasy = TopRomIDType4Fantasy
-                        B2SData.UsedSecondRomIDType4Fantasy = SecondRomIDType4Fantasy
-                    End If
-
-                    ' remove top and second rom bulbs
-                    CheckBulbs(TopRomID4Authentic, TopRomIDType4Authentic, TopRomInverted4Authentic, B2SData.eDualMode.Authentic)
-                    CheckBulbs(SecondRomID4Authentic, SecondRomIDType4Authentic, SecondRomInverted4Authentic, B2SData.eDualMode.Authentic)
-                    If B2SData.DualBackglass Then
-                        CheckBulbs(TopRomID4Fantasy, TopRomIDType4Fantasy, TopRomInverted4Fantasy, B2SData.eDualMode.Fantasy)
-                        CheckBulbs(SecondRomID4Fantasy, SecondRomIDType4Fantasy, SecondRomInverted4Fantasy, B2SData.eDualMode.Fantasy)
-                    End If
-#End If
                 End If
 
                 ' get all animation info
@@ -4040,7 +5264,7 @@ Public Class formBackglass
                             End If
                         Next
                         ' maybe add animation
-                        If interval > 0 AndAlso entries.Length > 0 Then
+                        If interval > 0 AndAlso entries IsNot Nothing AndAlso entries.Length > 0 Then
                             B2SAnimation.AddAnimation(name, Me, formDMD, dualmode, interval, loops, startAnimationAtBackglassStartup, lightsStateAtAnimationStart, lightsStateAtAnimationEnd,
                                                       animationstopbehaviour, lockInvolvedLamps, hidescoredisplays, bringtofront, randomstart, randomquality,
                                                       entries)
@@ -4184,7 +5408,7 @@ Public Class formBackglass
         Return String.Empty
     End Function
 
-    Private Function AutomaticPivotDestinationPoints(ByVal picbox As B2SPictureBox,
+    Private Function NativeRotationDestinationPoints(ByVal picbox As B2SPictureBox,
                                                      ByVal rect As RectangleF) As PointF()
         If picbox.Width <= 0 OrElse picbox.Height <= 0 Then
             Return RotationDestinationPoints(rect, picbox.VisualRotationAngle,
@@ -4230,6 +5454,13 @@ Public Class formBackglass
 
     End Sub
 
+    ' Full-canvas backglass images: B2S Pro files use the high-quality canvas filter;
+    ' legacy files keep the original 3.0.11 Resized sampling.
+    Private Function ResizeBackglassImage(ByVal image As Image) As Image
+        If B2SData.UnifiedLayerDeck Then Return image.ResizedCanvas(B2SScreen.BackglassSize)
+        Return image.Resized(B2SScreen.BackglassSize)
+    End Function
+
     Private Sub ResizeSomeImages()
 
         ' resize images
@@ -4238,7 +5469,7 @@ Public Class formBackglass
         If DarkImage4Authentic IsNot Nothing Then
             Dim width As Integer = DarkImage4Authentic.Width
             Dim height As Integer = DarkImage4Authentic.Height
-            Dim image As Image = DarkImage4Authentic.ResizedCanvas(B2SScreen.BackglassSize)
+            Dim image As Image = ResizeBackglassImage(DarkImage4Authentic)
             DarkImage4Authentic.Dispose()
             DarkImage4Authentic = Nothing
             DarkImage4Authentic = image
@@ -4249,37 +5480,37 @@ Public Class formBackglass
             DarkImage4Fantasy = DarkImage4Authentic
         End If
         If TopLightImage4Authentic IsNot Nothing Then
-            Dim image As Image = TopLightImage4Authentic.ResizedCanvas(B2SScreen.BackglassSize)
+            Dim image As Image = ResizeBackglassImage(TopLightImage4Authentic)
             TopLightImage4Authentic.Dispose()
             TopLightImage4Authentic = Nothing
             TopLightImage4Authentic = image
         End If
         If TopLightImage4Fantasy IsNot Nothing Then
-            Dim image As Image = TopLightImage4Fantasy.ResizedCanvas(B2SScreen.BackglassSize)
+            Dim image As Image = ResizeBackglassImage(TopLightImage4Fantasy)
             TopLightImage4Fantasy.Dispose()
             TopLightImage4Fantasy = Nothing
             TopLightImage4Fantasy = image
         End If
         If SecondLightImage4Authentic IsNot Nothing Then
-            Dim image As Image = SecondLightImage4Authentic.ResizedCanvas(B2SScreen.BackglassSize)
+            Dim image As Image = ResizeBackglassImage(SecondLightImage4Authentic)
             SecondLightImage4Authentic.Dispose()
             SecondLightImage4Authentic = Nothing
             SecondLightImage4Authentic = image
         End If
         If SecondLightImage4Fantasy IsNot Nothing Then
-            Dim image As Image = SecondLightImage4Fantasy.ResizedCanvas(B2SScreen.BackglassSize)
+            Dim image As Image = ResizeBackglassImage(SecondLightImage4Fantasy)
             SecondLightImage4Fantasy.Dispose()
             SecondLightImage4Fantasy = Nothing
             SecondLightImage4Fantasy = image
         End If
         If TopAndSecondLightImage4Authentic IsNot Nothing Then
-            Dim image As Image = TopAndSecondLightImage4Authentic.ResizedCanvas(B2SScreen.BackglassSize)
+            Dim image As Image = ResizeBackglassImage(TopAndSecondLightImage4Authentic)
             TopAndSecondLightImage4Authentic.Dispose()
             TopAndSecondLightImage4Authentic = Nothing
             TopAndSecondLightImage4Authentic = image
         End If
         If TopAndSecondLightImage4Fantasy IsNot Nothing Then
-            Dim image As Image = TopAndSecondLightImage4Fantasy.ResizedCanvas(B2SScreen.BackglassSize)
+            Dim image As Image = ResizeBackglassImage(TopAndSecondLightImage4Fantasy)
             TopAndSecondLightImage4Fantasy.Dispose()
             TopAndSecondLightImage4Fantasy = Nothing
             TopAndSecondLightImage4Fantasy = image
@@ -4304,6 +5535,15 @@ Public Class formBackglass
             Next
         End If
 
+        ' B2S Pro files: store illumination images premultiplied. GDI+ draws
+        ' premultiplied images faster; the composed pixels are identical.
+        If B2SData.UnifiedLayerDeck Then
+            For Each illu As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
+                If illu.Value.BackgroundImage IsNot Nothing Then illu.Value.BackgroundImage = ToPremultipliedImage(illu.Value.BackgroundImage)
+                If illu.Value.OffImage IsNot Nothing Then illu.Value.OffImage = ToPremultipliedImage(illu.Value.OffImage)
+            Next
+        End If
+
         ' and now rotate and resize the rotation images
         For Each rotatingImageColl As KeyValuePair(Of Integer, Generic.Dictionary(Of Integer, Image)) In B2SData.RotatingImages
             For I As Integer = 0 To 359
@@ -4323,19 +5563,17 @@ Public Class formBackglass
             End If
         Next
 
-        ' Screen scaling is complete here. Build native caches at their actual
-        ' runtime rectangle so playback can use a direct, unscaled bitmap blit.
         For Each illumination As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
-            illumination.Value.PrepareNativeRotationFrames()
             If illumination.Value.NativeRotation AndAlso illumination.Value.AutoStartRotation Then
-                ' Display the stationary source immediately while the synchronized
-                ' continuous-rotation caches finish preparing in the background.
                 illumination.Value.Visible = True
             End If
             If illumination.Value.MotionPathPoints.Count >= 2 AndAlso illumination.Value.MotionPathSolenoidID = 0 AndAlso illumination.Value.MotionPathLampID = 0 AndAlso illumination.Value.MotionPathB2SID = 0 AndAlso illumination.Value.MotionPathSwitchID = 0 Then illumination.Value.StartMotionPath()
         Next
+        ' Path Animation snippets go to their start stop and wait for triggers.
+        For Each picture As B2SPictureBox In B2SData.PathAnimPictures
+            picture.StartPathAnimation()
+        Next
         For Each illumination As KeyValuePair(Of String, B2SPictureBox) In B2SData.DMDIlluminations
-            illumination.Value.PrepareNativeRotationFrames()
             If illumination.Value.NativeRotation AndAlso illumination.Value.AutoStartRotation Then
                 illumination.Value.Visible = True
             End If
@@ -4426,7 +5664,7 @@ Public Class formBackglass
             Dim parts As String() = encoded.Split(","c)
             Dim x, y, width, height As Single
             Dim switchID As Integer
-            If parts.Length = 5 AndAlso Single.TryParse(parts(0), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, x) AndAlso Single.TryParse(parts(1), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, y) AndAlso Single.TryParse(parts(2), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, width) AndAlso Single.TryParse(parts(3), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, height) AndAlso Integer.TryParse(parts(4), switchID) AndAlso width > 0 AndAlso height > 0 AndAlso switchID > 0 Then
+            If parts.Length = 5 AndAlso Single.TryParse(parts(0), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, x) AndAlso Single.TryParse(parts(1), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, y) AndAlso Single.TryParse(parts(2), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, width) AndAlso Single.TryParse(parts(3), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, height) AndAlso Integer.TryParse(parts(4), switchID) AndAlso width > 0 AndAlso height > 0 AndAlso switchID >= 0 Then
                 result.Add(New B2SData.PhysicsSwitchZone With {.Bounds = New RectangleF(x, y, width, height), .SwitchID = Math.Min(255, switchID)})
             End If
         Next
@@ -4443,6 +5681,25 @@ Public Class formBackglass
                 If angle > 180.0F Then angle -= 360.0F
                 If angle <= -180.0F Then angle += 360.0F
                 zones(index).Angle = angle
+            End If
+        Next
+    End Sub
+
+    Private Sub ApplyPhysicsSwitchSounds(ByVal value As String, ByVal zones As List(Of B2SData.PhysicsSwitchZone))
+        If value Is Nothing OrElse zones Is Nothing Then Return
+        Dim encoded As String() = value.Split(New Char() {"|"c}, StringSplitOptions.None)
+        For index As Integer = 0 To Math.Min(encoded.Length, zones.Count) - 1
+            zones(index).SoundName = encoded(index).Trim()
+        Next
+    End Sub
+
+    Private Sub ApplyPhysicsSwitchSoundVolumes(ByVal value As String, ByVal zones As List(Of B2SData.PhysicsSwitchZone))
+        If value Is Nothing OrElse zones Is Nothing Then Return
+        Dim encoded As String() = value.Split(New Char() {"|"c}, StringSplitOptions.None)
+        For index As Integer = 0 To Math.Min(encoded.Length, zones.Count) - 1
+            Dim volumePercent As Integer
+            If Integer.TryParse(encoded(index), Globalization.NumberStyles.Integer, Globalization.CultureInfo.InvariantCulture, volumePercent) Then
+                zones(index).SoundVolume = Math.Max(0.0F, Math.Min(2.0F, volumePercent / 100.0F))
             End If
         Next
     End Sub
@@ -4499,7 +5756,6 @@ Public Class formBackglass
         If Not isdone Then
             isdone = True
             ' maybe show some 'startup on' snippits
-            Dim topIsOn As Boolean = False
             For Each picbox As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
                 If picbox.Value.InitialState = 1 AndAlso picbox.Value.IsImageSnippit Then
                     picbox.Value.Visible = True
@@ -4512,6 +5768,17 @@ Public Class formBackglass
                 End If
             Next
         End If
+    End Sub
+    Private Sub ShowStartupDynamicFrontLights()
+
+        For Each picbox As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
+            If picbox.Value.InitialState = 1 AndAlso
+               picbox.Value.DynamicFrontLighting AndAlso
+               Not picbox.Value.IsImageSnippit Then
+                picbox.Value.Visible = True
+            End If
+        Next
+
     End Sub
     Private Sub ShowStartupImages()
 
@@ -4536,6 +5803,16 @@ Public Class formBackglass
                     End If
                 End If
             Next
+            ' Current-Designer backglasses also show 'startup on' DMD lights.
+            ' Legacy files keep the original behavior (DMD lights are not
+            ' switched on at startup).
+            If B2SData.UnifiedLayerDeck Then
+                For Each picbox As KeyValuePair(Of String, B2SPictureBox) In B2SData.DMDIlluminations
+                    If picbox.Value.InitialState = 1 AndAlso Not picbox.Value.IsImageSnippit Then
+                        picbox.Value.Visible = True
+                    End If
+                Next
+            End If
         End If
 
     End Sub
@@ -4716,94 +5993,18 @@ Public Class formBackglass
         End If
     End Sub
 
-    Private Function CreateLightImage(ByRef image As Image,
-                                      ByVal dualmode As B2SData.eDualMode,
-                                      Optional ByVal firstromkey As String = "",
-                                      Optional ByVal secondromkey As String = "",
-                                      Optional ByRef romid As Integer = 0,
-                                      Optional ByRef romidtype As B2SBaseBox.eRomIDType = B2SBaseBox.eRomIDType.NotDefined,
-                                      Optional ByRef rominverted As Boolean = False) As Image
-        Dim firstromValue As Integer = 0
-
-        Dim secondromid As Integer = 0
-        Dim secondromValue As Integer = 0
-        Dim secondromidtype As B2SBaseBox.eRomIDType = B2SBaseBox.eRomIDType.NotDefined
-        Dim secondrominverted As Boolean = False
-        If firstromkey.Substring(0, 1) = "I" Then
-            rominverted = True
-            firstromkey = firstromkey.Substring(1)
-        End If
-        firstromValue = CInt(secondromkey.Split("|")(1))
-        firstromkey = firstromkey.Split("|")(0)
-
-        romidtype = If((firstromkey.Substring(0, 1) = "S"), B2SBaseBox.eRomIDType.Solenoid, If((firstromkey.Substring(0, 2) = "GI"), B2SBaseBox.eRomIDType.GIString, B2SBaseBox.eRomIDType.Lamp))
-        romid = CInt(If((romidtype = B2SBaseBox.eRomIDType.GIString), firstromkey.Substring(2), firstromkey.Substring(1)))
-        If Not String.IsNullOrEmpty(secondromkey) Then
-            secondromValue = CInt(secondromkey.Split("|")(1))
-            secondromkey = secondromkey.Split("|")(0)
-            If secondromkey.Substring(0, 1) = "I" Then
-                secondrominverted = True
-                secondromkey = secondromkey.Substring(1)
-            End If
-            secondromidtype = If((secondromkey.Substring(0, 1) = "S"), B2SBaseBox.eRomIDType.Solenoid, If((secondromkey.Substring(0, 2) = "GI"), B2SBaseBox.eRomIDType.GIString, B2SBaseBox.eRomIDType.Lamp))
-            secondromid = CInt(If((secondromidtype = B2SBaseBox.eRomIDType.GIString), secondromkey.Substring(2), secondromkey.Substring(1)))
-        End If
-        ' create image copy
-        Dim ret As Image = New Bitmap(image.Width, image.Height)
-        Using gr As Graphics = Graphics.FromImage(ret)
-            gr.InterpolationMode = Drawing2D.InterpolationMode.High
-            gr.SmoothingMode = Drawing2D.SmoothingMode.HighQuality
-            gr.DrawImage(image, New Rectangle(0, 0, ret.Width, ret.Height))
+    Private Shared Function ToPremultipliedImage(ByVal image As Image) As Image
+        Dim bitmap As Bitmap = TryCast(image, Bitmap)
+        If bitmap Is Nothing OrElse bitmap.PixelFormat = PixelFormat.Format32bppPArgb Then Return image
+        Dim converted As New Bitmap(bitmap.Width, bitmap.Height, PixelFormat.Format32bppPArgb)
+        converted.SetResolution(bitmap.HorizontalResolution, bitmap.VerticalResolution)
+        Using g As Graphics = Graphics.FromImage(converted)
+            g.CompositingMode = Drawing2D.CompositingMode.SourceCopy
+            g.DrawImage(bitmap, New Rectangle(0, 0, bitmap.Width, bitmap.Height), 0, 0, bitmap.Width, bitmap.Height, GraphicsUnit.Pixel)
         End Using
-        ' draw matching bulbs into image
-        For Each picbox As B2SPictureBox In Me.Controls.OfType(Of B2SPictureBox)()
-            If picbox.RomID = romid AndAlso picbox.RomIDValue = firstromValue AndAlso picbox.RomIDType = romidtype AndAlso picbox.RomInverted = rominverted AndAlso (picbox.DualMode = B2SData.eDualMode.Both OrElse picbox.DualMode = dualmode) Then
-                Using gr As Graphics = Graphics.FromImage(ret)
-                    gr.InterpolationMode = Drawing2D.InterpolationMode.High
-                    gr.SmoothingMode = Drawing2D.SmoothingMode.HighQuality
-                    gr.DrawImage(picbox.BackgroundImage, New Rectangle(picbox.Location.X, picbox.Location.Y, picbox.Size.Width, picbox.Size.Height))
-                End Using
-            End If
-        Next
-        ' maybe draw second matching bulbs into image
-        If Not String.IsNullOrEmpty(secondromkey) Then
-            For Each picbox As B2SPictureBox In Me.Controls.OfType(Of B2SPictureBox)()
-                If picbox.RomID = secondromid AndAlso picbox.RomIDValue = secondromValue AndAlso picbox.RomIDType = secondromidtype AndAlso picbox.RomInverted = secondrominverted AndAlso (picbox.DualMode = B2SData.eDualMode.Both OrElse picbox.DualMode = dualmode) Then
-                    Using gr As Graphics = Graphics.FromImage(ret)
-                        gr.InterpolationMode = Drawing2D.InterpolationMode.High
-                        gr.DrawImage(picbox.BackgroundImage, New Rectangle(picbox.Location.X, picbox.Location.Y, picbox.Size.Width, picbox.Size.Height))
-                    End Using
-                End If
-            Next
-        End If
-        ' that's it
-        Return ret
+        Return converted
     End Function
-    Private Sub CheckBulbs(ByVal romid As Integer,
-                           ByVal romidtype As B2SBaseBox.eRomIDType,
-                           ByVal rominverted As Boolean,
-                           ByVal dualmode As B2SData.eDualMode)
-        If romid > 0 AndAlso romidtype <> B2SBaseBox.eRomIDType.NotDefined Then
-            Dim UsedRomIDs As Generic.SortedList(Of Integer, B2SBaseBox()) = Nothing
-            If romidtype = B2SBaseBox.eRomIDType.Lamp Then
-                UsedRomIDs = If(dualmode = B2SData.eDualMode.Fantasy, B2SData.UsedRomLampIDs4Fantasy, B2SData.UsedRomLampIDs4Authentic)
-            ElseIf romidtype = B2SBaseBox.eRomIDType.Solenoid Then
-                UsedRomIDs = If(dualmode = B2SData.eDualMode.Fantasy, B2SData.UsedRomSolenoidIDs4Fantasy, B2SData.UsedRomSolenoidIDs4Authentic)
-            ElseIf romidtype = B2SBaseBox.eRomIDType.GIString Then
-                UsedRomIDs = If(dualmode = B2SData.eDualMode.Fantasy, B2SData.UsedRomGIStringIDs4Fantasy, B2SData.UsedRomGIStringIDs4Authentic)
-            End If
-            If UsedRomIDs.ContainsKey(romid) Then
-                UsedRomIDs.Remove(romid)
-                For Each picbox As KeyValuePair(Of String, B2SPictureBox) In B2SData.Illuminations
-                    With picbox.Value
-                        If .RomID = romid AndAlso .RomIDType = romidtype AndAlso .RomInverted <> rominverted AndAlso (.DualMode = B2SData.eDualMode.Both OrElse .DualMode = dualmode) Then
-                            B2SData.Illuminations.Add(picbox.Value, dualmode)
-                        End If
-                    End With
-                Next
-            End If
-        End If
-    End Sub
+
     Public Function GetBoundingRectangle(image As Bitmap) As Rectangle
         Dim rect As New Rectangle(0, 0, image.Width, image.Height)
         Dim bmpData As Imaging.BitmapData = image.LockBits(rect, Imaging.ImageLockMode.ReadOnly, Imaging.PixelFormat.Format32bppArgb)
@@ -4883,16 +6084,6 @@ Public Class formBackglass
 
         Return croppedImage
     End Function
-    Private Function ImageToBase64(image As Image) As String
-        If image IsNot Nothing Then
-            With New System.Drawing.ImageConverter
-                Dim bytes() As Byte = CType(.ConvertTo(image, GetType(Byte())), Byte())
-                Return Convert.ToBase64String(bytes, Base64FormattingOptions.InsertLineBreaks)
-            End With
-        Else
-            Return String.Empty
-        End If
-    End Function
     Private Function Base64ToImage(data As String) As Image
         Dim image As Image = Nothing
         If data.Length > 0 Then
@@ -4906,18 +6097,6 @@ Public Class formBackglass
         Return image
     End Function
 
-    Public Function WavToBase64(stream As IO.Stream) As String
-        If stream IsNot Nothing Then
-            Dim bytes() As Byte
-            ReDim bytes(stream.Length - 1)
-            Using reader As IO.BinaryReader = New IO.BinaryReader(stream)
-                Dim length As Integer = reader.Read(bytes, 0, stream.Length)
-            End Using
-            Return Convert.ToBase64String(bytes, Base64FormattingOptions.InsertLineBreaks)
-        Else
-            Return String.Empty
-        End If
-    End Function
     Public Function Base64ToWav(data As String) As IO.Stream
         If data.Length > 0 Then
             Dim bytes() As Byte = Convert.FromBase64String(data)
@@ -4927,9 +6106,6 @@ Public Class formBackglass
         End If
     End Function
 
-    Private Function Color2String(ByVal color As Color) As String
-        Return color.R.ToString() & "." & color.G.ToString() & "." & color.B.ToString()
-    End Function
     Private Function String2Color(ByVal color As String) As Color
         Dim colorvalues As String() = color.Split(".")
         Return Drawing.Color.FromArgb(CInt(colorvalues(0)), CInt(colorvalues(1)), CInt(colorvalues(2)))
@@ -4947,11 +6123,17 @@ Public Class formBackglass
 
     Private Function RandomStarter(ByVal top As Integer) As Integer
 
+        ' Picks a random entry, avoiding a repeat of the last pick when there is
+        ' more than one. With a single entry the original loop could never end.
         Static lastone As Integer = -1
+        Static random As New Random()
+        If top <= 1 Then
+            lastone = 0
+            Return 0
+        End If
         Dim ret As Integer = -1
         Do Until ret >= 0 AndAlso ret < top AndAlso ret <> lastone
-            Dim random As Random = New Random(Date.Now.Millisecond)
-            ret = CInt(Math.Truncate(random.NextDouble() * top))
+            ret = random.Next(top)
         Loop
         lastone = ret
         Return ret

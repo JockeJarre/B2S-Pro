@@ -87,6 +87,7 @@ $updateCheckerArguments = @(
     "/win32icon:$icon"
     '/reference:System.dll'
     '/reference:System.Core.dll'
+    '/reference:System.Drawing.dll'
     '/reference:System.Windows.Forms.dll'
     '/reference:System.Net.Http.dll'
     '/reference:System.Web.Extensions.dll'
@@ -141,8 +142,8 @@ Write-Output "Test runner: $testOutput"
 
 if ($IncludeLocalPackage) {
     $packages = @(
-        (Join-Path $AssetRoot 'B2S-Pro-Backglass-1.0.7.zip'),
-        (Join-Path $AssetRoot 'B2S-Pro-Server-3.0.8.zip')
+        (Join-Path $AssetRoot 'B2S-Pro-Backglass-2.4.0.zip'),
+        (Join-Path $AssetRoot 'B2S-Pro-Server-3.0.17.zip')
     )
     foreach ($package in $packages) {
         $sidecar = "$package.sha256"

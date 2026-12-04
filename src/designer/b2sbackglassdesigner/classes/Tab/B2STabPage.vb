@@ -804,7 +804,6 @@ Public Class B2STabPage
         If SelectedScore IsNot Nothing Then
             If Not IsNumeric(startdigit) Then startdigit = "0"
             SelectedScore.B2SStartDigit = CInt(startdigit)
-            SelectedScore.IsSingleReelSizeDirty = True
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
@@ -812,7 +811,6 @@ Public Class B2STabPage
     Public Sub ReelsAndLEDs_SetB2SScoreType(ByVal scoretype As eB2SScoreType)
         If SelectedScore IsNot Nothing Then
             SelectedScore.B2SScoreType = scoretype
-            SelectedScore.IsSingleReelSizeDirty = True
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
@@ -820,7 +818,6 @@ Public Class B2STabPage
     Public Sub ReelsAndLEDs_SetB2SPlayerNo(ByVal playerno As eB2SPlayerNo)
         If SelectedScore IsNot Nothing Then
             SelectedScore.B2SPlayerNo = playerno
-            SelectedScore.IsSingleReelSizeDirty = True
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
@@ -828,7 +825,6 @@ Public Class B2STabPage
     Public Sub ReelsAndLEDs_SetDigits(ByVal digits As Integer)
         If SelectedScore IsNot Nothing Then
             SelectedScore.Digits = digits
-            SelectedScore.IsSingleReelSizeDirty = True
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
@@ -836,7 +832,6 @@ Public Class B2STabPage
     Public Sub ReelsAndLEDs_SetSpacing(ByVal spacing As Integer)
         If SelectedScore IsNot Nothing Then
             SelectedScore.Spacing = spacing
-            SelectedScore.IsSingleReelSizeDirty = True
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
@@ -866,7 +861,6 @@ Public Class B2STabPage
             SelectedScore.ReelType = name
             SelectedScore.KeepDigitAspect = IsProportionalImageSet(name)
             SelectedScore.ReelColor = Backglass.currentData.ReelColor
-            SelectedScore.IsSingleReelSizeDirty = True
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
@@ -878,7 +872,6 @@ Public Class B2STabPage
     Public Sub ReelsAndLEDs_PerfectScaleWidthFix()
         If SelectedScore IsNot Nothing Then
             SelectedScore.PerfectScaleWidthFix = True
-            SelectedScore.IsSingleReelSizeDirty = True
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
@@ -932,8 +925,22 @@ Public Class B2STabPage
             Dim reel3Dtemperature As Integer = SelectedScore.Reel3DTemperature
             Dim reel3Ddepth As Integer = SelectedScore.Reel3DDepth
             Dim reel3Dglass As Integer = SelectedScore.Reel3DGlass
+            Dim reel3Dstyle As Integer = SelectedScore.Reel3DStyle
+            Dim reel3Dcurve As Integer = SelectedScore.Reel3DCurve
+            Dim reel3Dshadow As Integer = SelectedScore.Reel3DShadow
+            Dim reel3DglassStyle As Integer = SelectedScore.Reel3DGlassStyle
+            Dim reel3Ddividers As Boolean = SelectedScore.Reel3DDividers
+            Dim reel3DdividerWidth As Integer = SelectedScore.Reel3DDividerWidth
+            Dim glassSettings As ReelBehindGlass.Settings = If(SelectedScore.BehindGlass Is Nothing, ReelBehindGlass.Settings.Neutral(), SelectedScore.BehindGlass.Clone())
+            ' The Test spin window draws this score with the live settings.
+            formSetReelIllumination.TestScore = SelectedScore
+            formSetReelIllumination.TestIlluminate = AddressOf DrawIlluminatedReelImage
+            formSetReelIllumination.DigitsOnly = SelectedScore.DigitsOnly
+            formSetReelIllumination.DigitsColor = SelectedScore.DigitsColor
             formSetReelIllumination.ShowDialog(Me, reelillulocation, reelillub2sid, reelillub2sidtype, reelillub2svalue, reelilluintensity,
-                                               reel3Denabled, reel3Dbrightness, reel3Dtemperature, reel3Ddepth, reel3Dglass)
+                                               reel3Denabled, reel3Dbrightness, reel3Dtemperature, reel3Ddepth, reel3Dglass,
+                                               reel3Dstyle, reel3Dcurve, reel3Dshadow, reel3DglassStyle,
+                                               reel3Ddividers, reel3DdividerWidth, glassSettings)
 
             ' This window is an auto-saving editor. Closing it with either
             ' button or the title-bar X keeps every displayed value.
@@ -947,11 +954,53 @@ Public Class B2STabPage
             SelectedScore.Reel3DTemperature = reel3Dtemperature
             SelectedScore.Reel3DDepth = reel3Ddepth
             SelectedScore.Reel3DGlass = reel3Dglass
-            SelectedScore.IsSingleReelSizeDirty = True
+            SelectedScore.Reel3DStyle = reel3Dstyle
+            SelectedScore.Reel3DCurve = reel3Dcurve
+            SelectedScore.Reel3DShadow = reel3Dshadow
+            SelectedScore.Reel3DGlassStyle = reel3DglassStyle
+            SelectedScore.Reel3DDividers = reel3Ddividers
+            SelectedScore.Reel3DDividerWidth = reel3DdividerWidth
+            If glassSettings IsNot Nothing Then SelectedScore.BehindGlass = glassSettings.Clone()
+            SelectedScore.DigitsOnly = formSetReelIllumination.DigitsOnly
+            SelectedScore.DigitsColor = formSetReelIllumination.DigitsColor
             BackglassData.IsDirty = True
             Me.Invalidate()
         End If
     End Sub
+
+    Private Sub ReelIllumination_DigitsColorChanged(ByVal numberColor As Color) Handles formSetReelIllumination.DigitsColorChanged
+        If SelectedScore Is Nothing Then Return
+        SelectedScore.DigitsColor = numberColor
+        BackglassData.IsDirty = True
+        Me.Refresh()
+    End Sub
+
+    Private Sub ReelIllumination_DigitsOnlyChanged(ByVal digitsOnly As Boolean) Handles formSetReelIllumination.DigitsOnlyChanged
+        If SelectedScore Is Nothing Then Return
+        SelectedScore.DigitsOnly = digitsOnly
+        BackglassData.IsDirty = True
+        Me.Refresh()
+    End Sub
+
+    Friend Shared Function CenteredFrameLocation(ByVal canvasBounds As Rectangle,
+                                                 ByVal viewportBounds As Rectangle,
+                                                 ByVal zoomFactor As Double,
+                                                 ByVal frameSize As Size) As Point
+        If zoomFactor <= 0 OrElse canvasBounds.Width <= 0 OrElse canvasBounds.Height <= 0 Then Return New Point(10, 10)
+
+        Dim visibleCanvas As Rectangle = Rectangle.Intersect(canvasBounds, viewportBounds)
+        If visibleCanvas.IsEmpty Then visibleCanvas = canvasBounds
+
+        Dim centerX As Double = (visibleCanvas.Left + visibleCanvas.Width / 2.0R - canvasBounds.Left) / zoomFactor
+        Dim centerY As Double = (visibleCanvas.Top + visibleCanvas.Height / 2.0R - canvasBounds.Top) / zoomFactor
+        Dim canvasWidth As Integer = Math.Max(0, CInt(Math.Floor(canvasBounds.Width / zoomFactor)))
+        Dim canvasHeight As Integer = Math.Max(0, CInt(Math.Floor(canvasBounds.Height / zoomFactor)))
+        Dim maximumX As Integer = Math.Max(0, canvasWidth - frameSize.Width)
+        Dim maximumY As Integer = Math.Max(0, canvasHeight - frameSize.Height)
+        Dim x As Integer = Math.Max(0, Math.Min(CInt(Math.Round(centerX - frameSize.Width / 2.0R)), maximumX))
+        Dim y As Integer = Math.Max(0, Math.Min(CInt(Math.Round(centerY - frameSize.Height / 2.0R)), maximumY))
+        Return New Point(x, y)
+    End Function
 
     Public Sub ReelsAndLEDs_AddScore()
         BackglassData.IsDirty = True
@@ -999,11 +1048,16 @@ Public Class B2STabPage
                 B2SMessageBox.Show(My.Resources.MSG_CheckB2SScoreTypes, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Exclamation)
             End If
             If CurrentPictureBox IsNot Nothing Then
-                Dim x As Integer = CurrentPictureBox.Left * -1
-                If CurrentPictureBox.Parent IsNot Nothing Then x += (CurrentPictureBox.Parent.Width - 50) / 2 - .Size.Width
-                Dim y As Integer = CurrentPictureBox.Top * -1
-                If CurrentPictureBox.Parent IsNot Nothing Then y += (CurrentPictureBox.Parent.Height - 50) / 2 - .Size.Height
-                .Location = New Point(x / Mouse.factor, y / Mouse.factor)
+                Dim canvasBounds As Rectangle
+                Dim viewportBounds As Rectangle
+                If CurrentPictureBox.Parent IsNot Nothing Then
+                    canvasBounds = CurrentPictureBox.Bounds
+                    viewportBounds = CurrentPictureBox.Parent.ClientRectangle
+                Else
+                    canvasBounds = New Rectangle(Point.Empty, CurrentPictureBox.Size)
+                    viewportBounds = canvasBounds
+                End If
+                .Location = CenteredFrameLocation(canvasBounds, viewportBounds, Mouse.factor, .Size)
             Else
                 .Location = New Point(10, 10)
             End If
@@ -1119,7 +1173,14 @@ Public Class B2STabPage
                                                     ByVal reel3DBrightness As Integer,
                                                     ByVal reel3DTemperature As Integer,
                                                     ByVal reel3DDepth As Integer,
-                                                    ByVal reel3DGlass As Integer) Handles formSetReelIllumination.LivePreviewChanged
+                                                    ByVal reel3DGlass As Integer,
+                                                    ByVal reel3DStyle As Integer,
+                                                    ByVal reel3DCurve As Integer,
+                                                    ByVal reel3DShadow As Integer,
+                                                    ByVal reel3DGlassStyle As Integer,
+                                                    ByVal reel3DDividers As Boolean,
+                                                    ByVal reel3DDividerWidth As Integer,
+                                                    ByVal glassSettings As ReelBehindGlass.Settings) Handles formSetReelIllumination.LivePreviewChanged
         If SelectedScore Is Nothing Then Return
         SelectedScore.ReelIlluLocation = location
         SelectedScore.ReelIlluIntensity = Math.Max(0, Math.Min(100, intensity))
@@ -1128,7 +1189,16 @@ Public Class B2STabPage
         SelectedScore.Reel3DTemperature = Math.Max(2000, Math.Min(6500, reel3DTemperature))
         SelectedScore.Reel3DDepth = Math.Max(0, Math.Min(200, reel3DDepth))
         SelectedScore.Reel3DGlass = Math.Max(0, Math.Min(200, reel3DGlass))
-        SelectedScore.IsSingleReelSizeDirty = True
+        SelectedScore.Reel3DStyle = Math.Max(0, Math.Min(ReelBehindGlass.Style, reel3DStyle))
+        SelectedScore.Reel3DCurve = Math.Max(0, Math.Min(ReelRealistic.MaximumCurve, reel3DCurve))
+        SelectedScore.Reel3DShadow = Math.Max(0, Math.Min(200, reel3DShadow))
+        SelectedScore.Reel3DGlassStyle = Math.Max(0, Math.Min(ReelGlass.MaximumStyle, reel3DGlassStyle))
+        SelectedScore.Reel3DDividers = reel3DDividers
+        SelectedScore.Reel3DDividerWidth = Math.Max(ReelDivider.MinimumWidth, Math.Min(ReelDivider.MaximumWidth, reel3DDividerWidth))
+        If glassSettings IsNot Nothing Then
+            SelectedScore.BehindGlass = glassSettings.Clone()
+            SelectedScore.BehindGlass.Clamp()
+        End If
         BackglassData.IsDirty = True
         Me.Refresh()
     End Sub
@@ -1227,7 +1297,9 @@ Public Class B2STabPage
             ' animation settings configured in their dedicated editors survive.
             With SelectedBulb.SnippitInfo
                 .Brightness = snippitinfo.Brightness
-                .BehindCanvas = snippitinfo.BehindCanvas
+                .MaskEdgeSoftness = snippitinfo.MaskEdgeSoftness
+                .MaskOutwardDiffusion = snippitinfo.MaskOutwardDiffusion
+                .MaskShiftEdge = snippitinfo.MaskShiftEdge
                 .SnippitType = snippitinfo.SnippitType
                 .SnippitMechID = snippitinfo.SnippitMechID
                 .SnippitRotatingSteps = snippitinfo.SnippitRotatingSteps

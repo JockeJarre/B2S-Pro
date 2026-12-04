@@ -187,6 +187,7 @@
     <Compile Include="Classes\General\LayerManager.vb" />
     <Compile Include="Classes\PictureBox\EditorZoomCanvas.vb" />
     <Compile Include="Classes\PictureBox\EditorWindowZoom.vb" />
+    <Compile Include="Classes\PictureBox\WheelValueGuard.vb" />
     <Compile Include="Classes\General\TrackBarNumericLink.vb" />
     <Compile Include="formDesigner.vb">
       <SubType>Form</SubType>
@@ -265,6 +266,9 @@
     <Compile Include="Forms\formMotionPathTest.vb">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="Forms\formPathAnimation.vb">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="Forms\formPivotAnimation.vb">
       <SubType>Form</SubType>
     </Compile>
@@ -273,6 +277,9 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Forms\formLightDiffusionEditor.vb">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Forms\formInfinityLights.vb">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Forms\formTextSettingsEditor.vb">
@@ -433,7 +440,6 @@
     <None Include="Resources\save.png" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\imagemarker.png" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\close.png" />
@@ -454,10 +460,8 @@
     <None Include="Resources\info_2.png" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\imagesize.png" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\imagefile.png" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\saveas.png" />
@@ -490,16 +494,13 @@
     <None Include="Resources\marker.png" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\save_black.png" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\saa.png" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\marker_bulb.png" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\marker_text.png" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\chooseback3.png" />
@@ -583,7 +584,6 @@
     <None Include="Resources\led_small.png" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\help2.png" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\EMR_T6_9.png" />
@@ -654,7 +654,6 @@
     <Content Include="Resources\Codefiles\SegmentDisplay.vb.txt" />
     <Content Include="Resources\Codefiles\Segment.vb.txt" />
     <None Include="Resources\marker_reel4.png" />
-    <None Include="Resources\marker_reel3.png" />
     <None Include="Resources\EMR_T3_Empty.jpg" />
     <None Include="Resources\EMR_T3_9.jpg" />
     <None Include="Resources\EMR_T3_8.jpg" />
@@ -752,18 +751,25 @@
     <EmbeddedResource Include="Resources\B2SAboutAvatar.gif">
       <LogicalName>B2SAboutAvatar.gif</LogicalName>
     </EmbeddedResource>
-    <EmbeddedResource Include="Resources\IDTester.B2SPro">
-      <LogicalName>B2SBackglassDesigner.IDTester.B2SPro</LogicalName>
-    </EmbeddedResource>
+    <Content Include="Resources\IDTester.B2SPro">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>IDTester.B2SPro</TargetPath>
+    </Content>
     <EmbeddedResource Include="Resources\B2SProLogo.png">
       <LogicalName>B2SProLogo.png</LogicalName>
     </EmbeddedResource>
-    <EmbeddedResource Include="Resources\B2SProHelp.chm">
-      <LogicalName>B2SProHelp.chm</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Resources\B2SProHelp.html">
-      <LogicalName>B2SProHelp.html</LogicalName>
-    </EmbeddedResource>
+    <Content Include="Resources\InfinityBulb.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>InfinityBulb.png</TargetPath>
+    </Content>
+    <Content Include="Resources\B2SProHelp.chm">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>B2SProHelp.chm</TargetPath>
+    </Content>
+    <Content Include="Resources\B2SProHelp.html">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>B2SProHelp.html</TargetPath>
+    </Content>
     <Content Include="Resources\Codefiles\formDMD.vb.txt" />
     <Content Include="Resources\Codefiles\Application.Designer.vb.txt" />
     <None Include="Resources\undo.png" />
@@ -781,12 +787,6 @@
     <None Include="Resources\copy2.png" />
     <None Include="Resources\cut2.png" />
     <None Include="Resources\paste2.png" />
-    <None Include="Resources\check_checked.png" />
-    <None Include="Resources\check_checked_S.png" />
-    <None Include="Resources\check_default.png" />
-    <None Include="Resources\check_default_S.png" />
-    <None Include="Resources\check_disabled.png" />
-    <None Include="Resources\check_disabled_checked.png" />
     <Content Include="Resources\Codefiles\formDMD.designer.vb.txt" />
     <Content Include="Resources\Codefiles\formDMD.resx.txt" />
     <Content Include="Resources\Codefiles\Resources.Designer.vb.txt" />
@@ -795,7 +795,6 @@
     <Content Include="Resources\Codefiles\Resources.resx.txt" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Resources\save2.png" />
     <Content Include="Resources\Codefiles\Settings.Designer.vb.txt" />
   </ItemGroup>
   <ItemGroup>
@@ -844,7 +843,10 @@
   -->
   <ItemGroup>
     <Compile Include="..\..\shared\ReelImageSizing.vb"><Link>Shared\ReelImageSizing.vb</Link></Compile>
+    <Compile Include="..\..\shared\ReelRealistic.vb"><Link>Shared\ReelRealistic.vb</Link></Compile>
     <Compile Include="..\..\shared\PhysicsBallState.vb"><Link>Shared\PhysicsBallState.vb</Link></Compile>
+    <Compile Include="..\..\shared\PhysicsSoundVolume.vb"><Link>Shared\PhysicsSoundVolume.vb</Link></Compile>
+    <Compile Include="..\..\shared\PathAnimation.vb"><Link>Shared\PathAnimation.vb</Link></Compile>
   </ItemGroup>
 
 

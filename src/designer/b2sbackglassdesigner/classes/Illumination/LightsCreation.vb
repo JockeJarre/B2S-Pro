@@ -10,7 +10,6 @@ Namespace Illumination
     Public Class Create
 
         Private Const C_OVERLAYS As Integer = 2
-        Private Const C_BULBRADIUS As Single = 0.15
 
         Private doDodge As Boolean = True
 
@@ -105,9 +104,11 @@ Namespace Illumination
                                                       ByVal glowSoftness As Integer,
                                                       ByVal glowFalloff As Integer,
                                                       ByVal glowIntensity As Integer,
-                                                      Optional ByVal lightDiffusion As Integer = 0) As Bitmap
+                                                      Optional ByVal lightDiffusion As Integer = 0,
+                                                      Optional ByVal textShape As TextShapeInfo = Nothing) As Bitmap
             Dim fontKey As String = If(font Is Nothing, "", font.Name & "|" & font.Size.ToString(Globalization.CultureInfo.InvariantCulture) & "|" & CInt(font.Style).ToString())
             Dim key As String = width.ToString() & "x" & height.ToString() & "|" & text & "|" & fontKey & "|" & CInt(textalignment).ToString() & "|" & CInt(illumode).ToString() & "|" & glowSoftness.ToString() & "|" & glowFalloff.ToString() & "|" & glowIntensity.ToString() & "|" & lightDiffusion.ToString()
+            If textShape IsNot Nothing AndAlso Not textShape.IsFlat AndAlso Not String.IsNullOrEmpty(text) Then key &= "|shape " & textShape.Key
 
             SyncLock renderCacheSync
                 Dim cached As Bitmap = Nothing
@@ -121,7 +122,7 @@ Namespace Illumination
                 gr.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit
                 Dim renderer As New Create()
                 If Not String.IsNullOrEmpty(text) AndAlso font IsNot Nothing Then
-                    renderer.DrawLight(gr, New Rectangle(0, 0, width, height), text, font, textalignment, illumode, glowSoftness, glowFalloff, glowIntensity, lightDiffusion)
+                    renderer.DrawLight(gr, New Rectangle(0, 0, width, height), text, font, textalignment, illumode, glowSoftness, glowFalloff, glowIntensity, lightDiffusion, textShape)
                 Else
                     renderer.DrawLight(gr, New Rectangle(0, 0, width, height), , , , illumode, glowSoftness, glowFalloff, glowIntensity, lightDiffusion)
                 End If
@@ -333,7 +334,8 @@ Namespace Illumination
                              Optional ByVal glowSoftness As Integer = 60,
                              Optional ByVal glowFalloff As Integer = 60,
                              Optional ByVal glowIntensity As Integer = 100,
-                             Optional ByVal lightDiffusion As Integer = 0)
+                             Optional ByVal lightDiffusion As Integer = 0,
+                             Optional ByVal textShape As TextShapeInfo = Nothing)
 
             Dim pathlight As GraphicsPath = New GraphicsPath()
             Dim pathlight2 As GraphicsPath = Nothing
@@ -395,6 +397,23 @@ Namespace Illumination
             pathlight.Dispose()
             If pathlight2 IsNot Nothing Then pathlight2.Dispose()
 
+            ' Bent or perspective text: same glyph positions and brush, drawn as a
+            ' warped outline. Flat text keeps the original DrawString path below.
+            If Not String.IsNullOrEmpty(text) AndAlso font IsNot Nothing AndAlso textShape IsNot Nothing AndAlso Not textShape.IsFlat Then
+                Using shaped As GraphicsPath = CreateShapedTextPath(gr, text, font, textalignment, rectlight, textShape)
+                    Dim left As Point = New Point(0, 0)
+                    Dim right As Point = New Point(rectlight.Width - 1, rectlight.Height - 1)
+                    Dim blend As ColorBlend = New ColorBlend
+                    blend.Colors = New Color() {Color.Transparent, Color.White, Color.Transparent}
+                    blend.Positions = New Single() {0.0F, 0.5F, 1.0F}
+                    Using brush As LinearGradientBrush = New LinearGradientBrush(left, right, Color.White, Color.White)
+                        brush.InterpolationColors = blend
+                        gr.FillPath(brush, shaped)
+                    End Using
+                End Using
+                Return
+            End If
+
             ' maybe render text
             If Not String.IsNullOrEmpty(text) AndAlso font IsNot Nothing Then
                 Dim size As Size = TextRenderer.MeasureText(gr, text, font, New Size(0, 0), TextFormatFlags.NoPrefix)
@@ -442,181 +461,90 @@ Namespace Illumination
 
         End Sub
 
-        ' 3.1.6: artwork-based flasher rendering.
-        ' A flasher with a Quick Selection mask now brightens the actual artwork
-        ' inside that mask. The mask defines the visible shape; no synthetic star,
-        ' oval, or rectangular light shape is drawn over the artwork.
-        Private Function CreateArtworkFlasherOverlay(ByVal source As Bitmap,
-                                                      ByVal rectX As Rectangle,
-                                                      ByVal selectionMaskData As String,
-                                                      ByVal selectionFeather As Integer,
-                                                      ByVal glowSoftness As Integer,
-                                                      ByVal glowFalloff As Integer,
-                                                      ByVal glowIntensity As Integer,
-                                                      ByVal lightcolor As Color,
-                                                      ByVal flasherStyle As Integer,
-                                                      ByVal saturation As Integer,
-                                                      ByVal highlightProtection As Integer,
-                                                      ByVal darkAreaLift As Integer,
-                                                      ByVal hotspotX As Integer,
-                                                      ByVal hotspotY As Integer) As Bitmap
-            If source Is Nothing OrElse String.IsNullOrEmpty(selectionMaskData) Then Return Nothing
-            Dim width As Integer = source.Width, height As Integer = source.Height
-            If width <= 0 OrElse height <= 0 Then Return Nothing
-            Dim coreAlpha As Byte() = GetSelectionAlpha(selectionMaskData, rectX, width, height, selectionFeather)
-            If coreAlpha Is Nothing OrElse coreAlpha.Length <> width * height Then Return Nothing
-
-            ' 3.1.7: The bloom seed is made from the bright details in the selected
-            ' artwork, not from a radial hotspot and not from the complete mask.
-            ' This removes the visible circular halo while retaining a subtle,
-            ' artwork-shaped light spill around highlights.
-            Dim bloomAlpha(width * height - 1) As Byte
-            Dim result As New Bitmap(width, height, PixelFormat.Format32bppArgb)
-            Dim srcData As BitmapData = source.LockBits(New Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb)
-            Dim dstData As BitmapData = result.LockBits(New Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb)
-            Try
-                Dim ss As Integer = Math.Abs(srcData.Stride), ds As Integer = Math.Abs(dstData.Stride)
-                Dim srcBytes(ss * height - 1) As Byte, dstBytes(ds * height - 1) As Byte
-                Marshal.Copy(srcData.Scan0, srcBytes, 0, srcBytes.Length)
-
-                ' Build an irregular luminance-driven bloom map. Dark outlines and
-                ' transparent areas produce almost no bloom; bright printed details
-                ' produce the strongest bloom.
-                For y As Integer = 0 To height - 1
-                    For x As Integer = 0 To width - 1
-                        Dim si As Integer = y * ss + x * 4, mi As Integer = y * width + x
-                        Dim core As Double = coreAlpha(mi) / 255.0
-                        If core <= 0 Then Continue For
-                        Dim b As Double = srcBytes(si), g As Double = srcBytes(si + 1), r As Double = srcBytes(si + 2)
-                        Dim sa As Double = srcBytes(si + 3) / 255.0
-                        Dim lum As Double = (r * 0.299 + g * 0.587 + b * 0.114) / 255.0
-                        Dim highlight As Double = Math.Max(0.0, (lum - 0.28) / 0.72)
-                        highlight = highlight * highlight
-                        bloomAlpha(mi) = CByte(ClampByte(CInt(Math.Round(255.0 * core * sa * highlight))))
-                    Next
+        ' The text outline as DrawLight places it (same measuring, alignment and
+        ' line steps), bent and put in perspective, then shrunk only if needed
+        ' so it stays inside the text box.
+        Public Shared Function CreateShapedTextPath(ByVal gr As Graphics,
+                                                    ByVal text As String,
+                                                    ByVal font As Font,
+                                                    ByVal textalignment As Illumination.eTextAlignment,
+                                                    ByVal rectlight As Rectangle,
+                                                    ByVal textShape As TextShapeInfo) As GraphicsPath
+            Dim flat As New GraphicsPath()
+            Dim emSize As Single = font.SizeInPoints * gr.DpiY / 72.0F
+            Dim size As Size = TextRenderer.MeasureText(gr, text, font, New Size(0, 0), TextFormatFlags.NoPrefix)
+            If text.Contains(vbCrLf) Then
+                Dim lines As String() = text.Split(vbCrLf)
+                Dim y As Integer = rectlight.Y + CInt((rectlight.Height - size.Height) / 2)
+                For Each line As String In lines
+                    line = line.Trim.Replace(Chr(13), "").Replace(Chr(10), "")
+                    Dim linesize As Size = TextRenderer.MeasureText(gr, line, font)
+                    Dim x As Integer = rectlight.X + CInt((rectlight.Width - linesize.Width) / 2) + 2
+                    If textalignment = eTextAlignment.Left Then
+                        x = 2
+                    ElseIf textalignment = eTextAlignment.Right Then
+                        x = rectlight.X + rectlight.Width - linesize.Width + 2
+                    End If
+                    If line.Length > 0 Then flat.AddString(line, font.FontFamily, CInt(font.Style), emSize, New PointF(x, y), StringFormat.GenericDefault)
+                    y += CInt(size.Height / lines.Count)
                 Next
+            Else
+                Dim x As Integer = rectlight.X + CInt((rectlight.Width - size.Width) / 2) + 2
+                Dim y As Integer = rectlight.Y + CInt((rectlight.Height - size.Height) / 2)
+                If textalignment = eTextAlignment.Left Then
+                    x = 2
+                ElseIf textalignment = eTextAlignment.Right Then
+                    x = rectlight.X + rectlight.Width - size.Width + 2
+                End If
+                flat.AddString(text, font.FontFamily, CInt(font.Style), emSize, New PointF(x, y), StringFormat.GenericDefault)
+            End If
+            If flat.PointCount = 0 Then Return flat
 
-                Dim spreadRadius As Integer = Math.Max(0, Math.Min(25, CInt(Math.Round(glowSoftness / 6.0))))
-                If spreadRadius > 0 Then BlurAlphaBytes(bloomAlpha, width, height, spreadRadius)
+            flat.Flatten(Nothing, 0.2F)
+            Dim box As New RectangleF(rectlight.X, rectlight.Y, rectlight.Width, rectlight.Height)
+            Dim points As PointF() = flat.PathPoints
+            Dim types As Byte() = flat.PathTypes
+            Dim fillMode As FillMode = flat.FillMode
+            flat.Dispose()
+            For i As Integer = 0 To points.Length - 1
+                points(i) = textShape.Warp(points(i), box)
+            Next
 
-                Dim strength As Double = Math.Max(0.0, Math.Min(4.0, glowIntensity / 100.0))
-                Dim protect As Double = Math.Max(0.0, Math.Min(1.0, highlightProtection / 100.0))
-                Dim darkLift As Double = Math.Max(0.0, Math.Min(1.0, darkAreaLift / 100.0))
-                Dim sat As Double = Math.Max(0.0, Math.Min(2.0, saturation / 100.0))
-                Dim hx As Double = Math.Max(0.0, Math.Min(width - 1.0, (hotspotX / 100.0) * (width - 1)))
-                Dim hy As Double = Math.Max(0.0, Math.Min(height - 1.0, (hotspotY / 100.0) * (height - 1)))
-                Dim maxDist As Double = Math.Max(1.0, Math.Sqrt(width * width + height * height) * 0.9)
-                Dim glowAmount As Double = Math.Max(0.0, Math.Min(0.25, glowFalloff / 100.0 * 0.25))
-
-                For y As Integer = 0 To height - 1
-                    For x As Integer = 0 To width - 1
-                        Dim si As Integer = y * ss + x * 4, di As Integer = y * ds + x * 4, mi As Integer = y * width + x
-                        Dim core As Double = coreAlpha(mi) / 255.0
-                        Dim blur As Double = bloomAlpha(mi) / 255.0
-                        If core <= 0 AndAlso blur <= 0 Then Continue For
-                        Dim b As Double = srcBytes(si), g As Double = srcBytes(si + 1), r As Double = srcBytes(si + 2)
-                        Dim sa As Double = srcBytes(si + 3) / 255.0
-                        Dim lum As Double = (r * 0.299 + g * 0.587 + b * 0.114) / 255.0
-
-                        ' The hotspot now only gives a very small directional bias to
-                        ' existing bright details. It never contributes alpha, tint,
-                        ' or an independently visible radial glow.
-                        Dim dx As Double = x - hx, dy As Double = y - hy
-                        Dim hotspotBias As Double = Math.Max(0.0, 1.0 - Math.Sqrt(dx * dx + dy * dy) / maxDist)
-                        hotspotBias = hotspotBias * hotspotBias * lum * lum * 0.10
-
-                        Dim response As Double = 0.10 + 0.78 * Math.Sqrt(lum) + hotspotBias
-                        Dim shadowResponse As Double = darkLift * (1.0 - lum) * 0.22
-                        Dim exposure As Double = 1.0 + strength * (response + shadowResponse)
-                        exposure = 1.0 + (exposure - 1.0) * (1.0 - protect * lum * 0.78)
-                        Dim rr As Double = ExposureChannel(CInt(r), exposure)
-                        Dim gg As Double = ExposureChannel(CInt(g), exposure)
-                        Dim bb As Double = ExposureChannel(CInt(b), exposure)
-                        Dim outLum As Double = rr * 0.299 + gg * 0.587 + bb * 0.114
-                        rr = outLum + (rr - outLum) * sat
-                        gg = outLum + (gg - outLum) * sat
-                        bb = outLum + (bb - outLum) * sat
-
-                        Dim coreA As Double = core
-                        Dim bloomA As Double = blur * glowAmount
-                        Dim finalA As Double
-                        Select Case flasherStyle
-                            Case 1
-                                finalA = coreA
-                            Case 2
-                                finalA = bloomA
-                                Dim glowWhite As Double = 0.62 + 0.38 * lum
-                                rr = lightcolor.R * glowWhite
-                                gg = lightcolor.G * glowWhite
-                                bb = lightcolor.B * glowWhite
-                            Case Else
-                                finalA = Math.Max(coreA, bloomA)
-                        End Select
-                        finalA *= sa
-                        dstBytes(di) = CByte(ClampByte(CInt(bb)))
-                        dstBytes(di + 1) = CByte(ClampByte(CInt(gg)))
-                        dstBytes(di + 2) = CByte(ClampByte(CInt(rr)))
-                        dstBytes(di + 3) = CByte(ClampByte(CInt(finalA * 255)))
-                    Next
-                Next
-                Marshal.Copy(dstBytes, 0, dstData.Scan0, dstBytes.Length)
-            Finally
-                source.UnlockBits(srcData)
-                result.UnlockBits(dstData)
-            End Try
-            Return result
-        End Function
-
-        Private Shared Function ExposureChannel(ByVal value As Integer, ByVal exposure As Double) As Integer
-            Dim normalized As Double = Math.Max(0.0, Math.Min(1.0, value / 255.0))
-            ' 1-(1-x)^e keeps exposure=1 unchanged and approaches white smoothly,
-            ' avoiding the hard clipping that made earlier flashers look fake.
-            Dim brightened As Double = 1.0 - Math.Pow(1.0 - normalized, Math.Max(1.0, exposure))
-            Return ClampByte(CInt(Math.Round(brightened * 255.0)))
+            ' Keep the shaped text inside the box (it is clipped there at runtime).
+            Dim minX As Single = Single.MaxValue, minY As Single = Single.MaxValue
+            Dim maxX As Single = Single.MinValue, maxY As Single = Single.MinValue
+            For Each p As PointF In points
+                If p.X < minX Then minX = p.X
+                If p.Y < minY Then minY = p.Y
+                If p.X > maxX Then maxX = p.X
+                If p.Y > maxY Then maxY = p.Y
+            Next
+            Const margin As Single = 1.0F
+            Dim roomW As Single = Math.Max(1.0F, box.Width - 2.0F * margin)
+            Dim roomH As Single = Math.Max(1.0F, box.Height - 2.0F * margin)
+            Dim usedW As Single = Math.Max(0.001F, maxX - minX)
+            Dim usedH As Single = Math.Max(0.001F, maxY - minY)
+            Dim fit As Single = Math.Min(1.0F, Math.Min(roomW / usedW, roomH / usedH))
+            Dim midX As Single = (minX + maxX) / 2.0F
+            Dim midY As Single = (minY + maxY) / 2.0F
+            Dim shiftX As Single = 0.0F, shiftY As Single = 0.0F
+            Dim halfW As Single = usedW * fit / 2.0F
+            Dim halfH As Single = usedH * fit / 2.0F
+            If midX - halfW < box.Left + margin Then shiftX = box.Left + margin - (midX - halfW)
+            If midX + halfW > box.Right - margin Then shiftX = box.Right - margin - (midX + halfW)
+            If midY - halfH < box.Top + margin Then shiftY = box.Top + margin - (midY - halfH)
+            If midY + halfH > box.Bottom - margin Then shiftY = box.Bottom - margin - (midY + halfH)
+            For i As Integer = 0 To points.Length - 1
+                points(i) = New PointF(midX + (points(i).X - midX) * fit + shiftX, midY + (points(i).Y - midY) * fit + shiftY)
+            Next
+            Return New GraphicsPath(points, types, fillMode)
         End Function
 
         Private Shared Function ClampByte(ByVal value As Integer) As Integer
             Return Math.Max(0, Math.Min(255, value))
         End Function
 
-        Private Shared Sub BlurAlphaBytes(ByVal alpha As Byte(), ByVal width As Integer, ByVal height As Integer, ByVal radius As Integer)
-            If alpha Is Nothing OrElse width <= 0 OrElse height <= 0 OrElse radius <= 0 Then Return
-            radius = Math.Min(25, radius)
-            Dim horizontal(alpha.Length - 1) As Integer
-            Dim output(alpha.Length - 1) As Byte
-
-            For y As Integer = 0 To height - 1
-                Dim sum As Integer = 0
-                For x As Integer = -radius To radius
-                    Dim sampleX As Integer = Math.Max(0, Math.Min(width - 1, x))
-                    sum += alpha(y * width + sampleX)
-                Next
-                For x As Integer = 0 To width - 1
-                    horizontal(y * width + x) = sum \ (radius * 2 + 1)
-                    Dim removeX As Integer = Math.Max(0, x - radius)
-                    Dim addX As Integer = Math.Min(width - 1, x + radius + 1)
-                    sum += alpha(y * width + addX) - alpha(y * width + removeX)
-                Next
-            Next
-
-            For x As Integer = 0 To width - 1
-                Dim sum As Integer = 0
-                For y As Integer = -radius To radius
-                    Dim sampleY As Integer = Math.Max(0, Math.Min(height - 1, y))
-                    sum += horizontal(sampleY * width + x)
-                Next
-                For y As Integer = 0 To height - 1
-                    output(y * width + x) = CByte(Math.Max(0, Math.Min(255, sum \ (radius * 2 + 1))))
-                    Dim removeY As Integer = Math.Max(0, y - radius)
-                    Dim addY As Integer = Math.Min(height - 1, y + radius + 1)
-                    sum += horizontal(addY * width + x) - horizontal(removeY * width + x)
-                Next
-            Next
-
-            Array.Copy(output, alpha, alpha.Length)
-        End Sub
-
-        Private Shared Sub ApplyTemperatureToRenderedLight(ByVal rendered As Bitmap, ByVal kelvin As Integer)
+        Friend Shared Sub ApplyTemperatureToRenderedLight(ByVal rendered As Bitmap, ByVal kelvin As Integer)
             If rendered Is Nothing Then Return
             kelvin = Math.Max(2000, Math.Min(6500, kelvin))
             If kelvin = 4000 Then Return
@@ -755,7 +683,21 @@ Namespace Illumination
                                            Optional ByVal maskShiftEdge As Integer = 0,
                                            Optional ByVal flasherRadialSpikes As Integer = 0,
                                            Optional ByVal lightRotationAngle As Single = 0.0F,
-                                           Optional ByVal transmitTransparentCanvas As Boolean = False) As Image
+                                           Optional ByVal separateLightLayer As Boolean = False,
+                                           Optional ByVal textShape As TextShapeInfo = Nothing) As Image
+
+            If separateLightLayer AndAlso String.IsNullOrEmpty(text) Then
+                Dim lightLayer As Bitmap = CreateDynamicFrontLightField(
+                    rect, rectX, glowSoftness, glowFalloff, glowIntensity,
+                    selectionMaskData, selectionFeather, applyGlobalMask,
+                    lightDiffusion, maskRadius, maskSmooth, maskFeather,
+                    maskContrast, maskShiftEdge, flasherRadialSpikes,
+                    lightRotationAngle)
+                If lightLayer Is Nothing Then Return Nothing
+                ColorizeSeparateLightLayer(lightLayer, If(lightcolor = Nothing, DefaultLightColor, lightcolor))
+                ApplyTemperatureToRenderedLight(lightLayer, lightTemperature)
+                Return lightLayer
+            End If
 
             ' maybe create the scaled and illuminated image part
             If imageBackground IsNot Nothing Then
@@ -778,9 +720,25 @@ Namespace Illumination
                 Dim image As Bitmap =
                     GetGlowTemplate(rect.Width, rect.Height, text, font, textalignment,
                                     templateMode, glowSoftness, glowFalloff,
-                                    glowIntensity, lightDiffusion)
+                                    glowIntensity, lightDiffusion, textShape)
 
+                ' A rotated artwork light must be refined (Shift Edge, Radius, Smooth,
+                ' Feather, Contrast, Radial Spikes) in its own unrotated box before it
+                ' is rotated. Refining after rotation spreads the light across the
+                ' larger axis-aligned bitmap and outside the rotated light box.
+                Dim refinedBeforeRotation As Boolean = False
+                Dim unrefinedTemplate As Bitmap = Nothing
                 If Math.Abs(lightRotationAngle) >= 0.001F Then
+                    If useArtworkPixels Then
+                        Dim refinedTemplate As Bitmap = ArtworkFlasherRenderer.CreateRefinedAlphaField(
+                            image, maskRadius, maskSmooth, maskFeather, maskContrast, maskShiftEdge,
+                            flasherRadialSpikes)
+                        If refinedTemplate IsNot Nothing Then
+                            unrefinedTemplate = image
+                            image = refinedTemplate
+                            refinedBeforeRotation = True
+                        End If
+                    End If
                     Dim rotatedImage As Bitmap = PositionRotatedLightTemplate(image, rect, rectX, lightRotationAngle)
                     image.Dispose()
                     image = rotatedImage
@@ -803,8 +761,23 @@ Namespace Illumination
                         currentimage, image, artworkExposure, lightcolor,
                         flasherStyle, flasherSaturation, flasherHighlightProtection,
                         flasherDarkAreaLift, transmissionContrast,
-                        maskRadius, maskSmooth, maskFeather, maskContrast, maskShiftEdge,
-                        flasherRadialSpikes, transmitTransparentCanvas)
+                        If(refinedBeforeRotation, 0, maskRadius),
+                        If(refinedBeforeRotation, 0, maskSmooth),
+                        If(refinedBeforeRotation, 0, maskFeather),
+                        If(refinedBeforeRotation, 0, maskContrast),
+                        If(refinedBeforeRotation, 0, maskShiftEdge),
+                        If(refinedBeforeRotation, 0, flasherRadialSpikes))
+                    If pixelLit Is Nothing AndAlso refinedBeforeRotation Then
+                        ' Keep the established fallback: the merge path below uses
+                        ' the unrefined rotated light template.
+                        Dim unrefinedRotated As Bitmap = PositionRotatedLightTemplate(unrefinedTemplate, rect, rectX, lightRotationAngle)
+                        image.Dispose()
+                        image = unrefinedRotated
+                    End If
+                    If unrefinedTemplate IsNot Nothing Then
+                        unrefinedTemplate.Dispose()
+                        unrefinedTemplate = Nothing
+                    End If
                     If pixelLit IsNot Nothing Then
                         image.Dispose()
                         image = pixelLit
@@ -850,6 +823,104 @@ Namespace Illumination
                 Return Nothing
             End If
 
+        End Function
+
+        Private Shared Sub ColorizeSeparateLightLayer(ByVal lightLayer As Bitmap, ByVal lightColor As Color)
+            If lightLayer Is Nothing Then Return
+            Dim data As BitmapData = lightLayer.LockBits(New Rectangle(0, 0, lightLayer.Width, lightLayer.Height),
+                                                         ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb)
+            Try
+                Dim stride As Integer = Math.Abs(data.Stride)
+                Dim raw(stride * lightLayer.Height - 1) As Byte
+                Marshal.Copy(data.Scan0, raw, 0, raw.Length)
+                For y As Integer = 0 To lightLayer.Height - 1
+                    Dim row As Integer = y * stride
+                    For x As Integer = 0 To lightLayer.Width - 1
+                        Dim pixel As Integer = row + x * 4
+                        If raw(pixel + 3) <> 0 Then
+                            raw(pixel) = lightColor.B
+                            raw(pixel + 1) = lightColor.G
+                            raw(pixel + 2) = lightColor.R
+                        End If
+                    Next
+                Next
+                Marshal.Copy(raw, 0, data.Scan0, raw.Length)
+            Finally
+                lightLayer.UnlockBits(data)
+            End Try
+        End Sub
+
+        ' Creates the alpha-only light field used to illuminate a moving snippet.
+        ' This intentionally stops before artwork rendering so stationary canvas
+        ' detail cannot become transparency inside the moving runtime object.
+        Public Function CreateDynamicFrontLightField(ByVal rect As Rectangle,
+                                                     ByVal rectX As Rectangle,
+                                                     ByVal glowSoftness As Integer,
+                                                     ByVal glowFalloff As Integer,
+                                                     ByVal glowIntensity As Integer,
+                                                     ByVal selectionMaskData As String,
+                                                     ByVal selectionFeather As Integer,
+                                                     ByVal applyGlobalMask As Boolean,
+                                                     ByVal lightDiffusion As Integer,
+                                                     ByVal maskRadius As Integer,
+                                                     ByVal maskSmooth As Integer,
+                                                     ByVal maskFeather As Integer,
+                                                     ByVal maskContrast As Integer,
+                                                     ByVal maskShiftEdge As Integer,
+                                                     ByVal radialSpikes As Integer,
+                                                     ByVal lightRotationAngle As Single) As Bitmap
+            If rect.Width <= 0 OrElse rect.Height <= 0 OrElse rectX.Width <= 0 OrElse rectX.Height <= 0 Then Return Nothing
+
+            Dim template As Bitmap =
+                GetGlowTemplate(rect.Width, rect.Height, "", Nothing,
+                                Illumination.eTextAlignment.Center,
+                                Illumination.eIlluMode.Flasher,
+                                glowSoftness, glowFalloff,
+                                glowIntensity, lightDiffusion)
+            If template Is Nothing Then Return Nothing
+
+            ' Refine a rotated light in its own unrotated box, then rotate it, so
+            ' the refinement cannot spread outside the rotated light box.
+            Dim refinedBeforeRotation As Boolean = False
+            If Math.Abs(lightRotationAngle) >= 0.001F Then
+                Dim refinedTemplate As Bitmap = ArtworkFlasherRenderer.CreateRefinedAlphaField(
+                    template, maskRadius, maskSmooth, maskFeather,
+                    maskContrast, maskShiftEdge, radialSpikes)
+                If refinedTemplate IsNot Nothing Then
+                    template.Dispose()
+                    template = refinedTemplate
+                    refinedBeforeRotation = True
+                End If
+                Dim rotatedTemplate As Bitmap = PositionRotatedLightTemplate(template, rect, rectX, lightRotationAngle)
+                template.Dispose()
+                template = rotatedTemplate
+            ElseIf Not rect.Equals(rectX) Then
+                Dim clippedTemplate As New Bitmap(rectX.Width, rectX.Height, PixelFormat.Format32bppArgb)
+                Using clippedGraphics As Graphics = Graphics.FromImage(clippedTemplate)
+                    clippedGraphics.Clear(Color.Transparent)
+                    clippedGraphics.DrawImageUnscaled(template, rect.X - rectX.X, rect.Y - rectX.Y)
+                End Using
+                template.Dispose()
+                template = clippedTemplate
+            End If
+            If template Is Nothing Then Return Nothing
+
+            Dim field As Bitmap = ArtworkFlasherRenderer.CreateRefinedAlphaField(
+                template,
+                If(refinedBeforeRotation, 0, maskRadius),
+                If(refinedBeforeRotation, 0, maskSmooth),
+                If(refinedBeforeRotation, 0, maskFeather),
+                If(refinedBeforeRotation, 0, maskContrast),
+                If(refinedBeforeRotation, 0, maskShiftEdge),
+                If(refinedBeforeRotation, 0, radialSpikes))
+            template.Dispose()
+            If field Is Nothing Then Return Nothing
+
+            If Not String.IsNullOrEmpty(selectionMaskData) Then
+                ApplySelectionMask(field, field, rectX, selectionMaskData, selectionFeather)
+            End If
+            If applyGlobalMask Then ApplyGlobalIlluminationMask(field, rectX)
+            Return field
         End Function
 
         Private Sub ApplyTextBrightness(ByVal image As Bitmap, ByVal glowIntensity As Integer)
@@ -1046,6 +1117,24 @@ Namespace Illumination
             End Try
         End Sub
 
+        ' Infinity lights are stored as ordinary image snippets so the legacy
+        ' animation scheduler can play them unchanged. Apply the same authored
+        ' global illumination mask used by regular lights before those generated
+        ' snippets are cached or exported.
+        Public Function CreateGlobalMaskedSnippet(ByVal source As Image,
+                                                   ByVal absoluteRectangle As Rectangle) As Bitmap
+            If source Is Nothing OrElse absoluteRectangle.Width <= 0 OrElse absoluteRectangle.Height <= 0 Then Return Nothing
+            Dim masked As New Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb)
+            Using graphics As Graphics = Graphics.FromImage(masked)
+                graphics.Clear(Color.Transparent)
+                graphics.CompositingMode = Drawing2D.CompositingMode.SourceCopy
+                graphics.DrawImage(source, New Rectangle(Point.Empty, masked.Size),
+                                   0, 0, source.Width, source.Height, GraphicsUnit.Pixel)
+            End Using
+            ApplyGlobalIlluminationMask(masked, absoluteRectangle)
+            Return masked
+        End Function
+
         Private Sub ApplySelectionMask(ByVal illuminated As Bitmap, ByVal original As Bitmap, ByVal rectX As Rectangle, ByVal maskData As String, ByVal feather As Integer)
             Try
                 Dim width As Integer = Math.Min(illuminated.Width, original.Width)
@@ -1138,30 +1227,6 @@ Namespace Illumination
                 bmp.UnlockBits(data)
             End Try
         End Sub
-
-        Public Function CreateImage(ByVal image As Bitmap,
-                                    ByVal rect As Rectangle,
-                                    ByVal rectX As Rectangle,
-                                    ByVal intensity As Integer,
-                                    ByVal lightcolor As Color,
-                                    ByVal dodgecolor As Color,
-                                    ByVal text As String,
-                                    ByVal font As Font,
-                                    ByVal textalignment As Illumination.eTextAlignment,
-                                    ByVal illumode As Illumination.eIlluMode) As Image
-
-            If image Is Nothing Then Return Nothing
-
-            Dim ret As Image = image.Clone()
-            Dim overlay = CreateOverlayImage(image, rect, rectX, intensity, lightcolor, dodgecolor, text, font, textalignment, illumode)
-            Using gr As Graphics = Graphics.FromImage(ret)
-                gr.DrawImage(overlay, rectX.X, rectX.Y)
-            End Using
-            overlay.Dispose()
-            overlay = Nothing
-            Return ret
-
-        End Function
 
     End Class
 

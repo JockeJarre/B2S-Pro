@@ -123,6 +123,9 @@ Public Class Save
                     .DMDCopyArea.Location = New Point(CInt(topnode.SelectSingleNode("DMDCopyAreaX").Attributes("Value").InnerText), CInt(topnode.SelectSingleNode("DMDCopyAreaY").Attributes("Value").InnerText))
                     .DMDCopyArea.Size = New Size(CInt(topnode.SelectSingleNode("DMDCopyAreaWidth").Attributes("Value").InnerText), CInt(topnode.SelectSingleNode("DMDCopyAreaHeight").Attributes("Value").InnerText))
                 End If
+                ' B2S Pro: DMD positions saved by the VPX B2S plugin, kept for the .B2SPro export
+                Dim projectDisplaysNode As Xml.XmlNode = topnode.SelectSingleNode("Displays")
+                If projectDisplaysNode IsNot Nothing Then .DisplaysXml = projectDisplaysNode.OuterXml
 
                 ' get all animations
                 If topnode.SelectSingleNode("Animations") IsNot Nothing AndAlso topnode.SelectNodes("Animations/Animation") IsNot Nothing Then
@@ -190,6 +193,9 @@ Public Class Save
                         score.ID = CInt(innerNode.Attributes("ID").InnerText)
                         score.ReelType = innerNode.Attributes("ReelType").InnerText
                         If innerNode.Attributes("KeepDigitAspect") IsNot Nothing Then score.KeepDigitAspect = (innerNode.Attributes("KeepDigitAspect").InnerText = "1")
+                        If innerNode.Attributes("ReelDigitWidth") IsNot Nothing Then score.ReelDigitWidth = Math.Max(0, CInt(innerNode.Attributes("ReelDigitWidth").InnerText))
+                        If innerNode.Attributes("ReelDigitsOnly") IsNot Nothing Then score.DigitsOnly = (innerNode.Attributes("ReelDigitsOnly").InnerText = "1")
+                        If innerNode.Attributes("ReelDigitsColor") IsNot Nothing Then score.DigitsColor = String2Color(innerNode.Attributes("ReelDigitsColor").InnerText)
                         score.ReelColor = _backglassData.ReelColor
                         If innerNode.Attributes("ReelColor") IsNot Nothing Then
                             score.ReelColor = String2Color(innerNode.Attributes("ReelColor").InnerText.Replace(";", "."))
@@ -221,7 +227,6 @@ Public Class Save
                         If innerNode.Attributes("ZOrder") IsNot Nothing Then
                             score.ZOrder = CInt(innerNode.Attributes("ZOrder").InnerText)
                         End If
-                        score.BehindCanvas = (ReadIntAttribute(innerNode, "BehindCanvas", 0, 0, 1) = 1)
                         If innerNode.Attributes("RotationAngle") IsNot Nothing Then
                             score.RotationAngle = Single.Parse(innerNode.Attributes("RotationAngle").InnerText, Globalization.CultureInfo.InvariantCulture)
                         End If
@@ -248,8 +253,16 @@ Public Class Save
                         score.Reel3DTemperature = ReadIntAttribute(innerNode, "Reel3DTemperature", 4000, 2000, 6500)
                         score.Reel3DDepth = ReadIntAttribute(innerNode, "Reel3DDepth", 100, 0, 200)
                         score.Reel3DGlass = ReadIntAttribute(innerNode, "Reel3DGlass", 55, 0, 200)
+                        score.Reel3DStyle = ReadIntAttribute(innerNode, "Reel3DStyle", 0, 0, ReelBehindGlass.Style)
+                        score.BehindGlass = ReelBehindGlass.Settings.ReadFrom(innerNode, If(score.Reel3DStyle = ReelBehindGlass.Style, New ReelBehindGlass.Settings(), ReelBehindGlass.Settings.Neutral()))
+                        score.Reel3DCurve = ReadIntAttribute(innerNode, "Reel3DCurve", 100, 0, ReelRealistic.MaximumCurve)
+                        score.Reel3DShadow = ReadIntAttribute(innerNode, "Reel3DShadow", 100, 0, 200)
+                        score.Reel3DGlassStyle = ReadIntAttribute(innerNode, "Reel3DGlassStyle", 0, 0, ReelGlass.MaximumStyle)
+                        score.Reel3DDividers = (ReadIntAttribute(innerNode, "Reel3DDividers", 0, 0, 1) = 1)
+                        score.Reel3DDividerWidth = ReadIntAttribute(innerNode, "Reel3DDividerWidth", ReelDivider.DefaultWidth, ReelDivider.MinimumWidth, ReelDivider.MaximumWidth)
                         score.Location = New Point(CInt(innerNode.Attributes("LocX").InnerText), CInt(innerNode.Attributes("LocY").InnerText))
                         score.Size = New Size(CInt(innerNode.Attributes("Width").InnerText), CInt(innerNode.Attributes("Height").InnerText))
+                        If innerNode.Attributes("LayerOrder") IsNot Nothing Then score.LayerOrder = CInt(innerNode.Attributes("LayerOrder").InnerText)
                         If score.Size.Width < 10 Then score.Size.Width = 10
                         If score.Size.Height < 10 Then score.Size.Height = 10
                         If innerNode.Attributes("Parent") IsNot Nothing AndAlso innerNode.Attributes("Parent").InnerText.Equals("DMD") Then
@@ -267,10 +280,23 @@ Public Class Save
                 End If
 
                 ' get all illumination info
-                If topnode.SelectSingleNode("Illumination") IsNot Nothing AndAlso topnode.SelectNodes("Illumination/Bulb") IsNot Nothing Then
+                Dim illuminationNode As Xml.XmlElement = TryCast(topnode.SelectSingleNode("Illumination"), Xml.XmlElement)
+                .UnifiedLayerDeck = (illuminationNode IsNot Nothing AndAlso
+                                     illuminationNode.Attributes("UnifiedLayerDeck") IsNot Nothing AndAlso
+                                     illuminationNode.Attributes("UnifiedLayerDeck").InnerText = "1")
+                Dim hasCanvasLayerPosition As Boolean = (illuminationNode IsNot Nothing AndAlso
+                                                          illuminationNode.Attributes("CanvasLayerPosition") IsNot Nothing)
+                If hasCanvasLayerPosition Then
+                    .CanvasLayerPosition = Math.Max(0, CInt(illuminationNode.Attributes("CanvasLayerPosition").InnerText))
+                End If
+                If illuminationNode IsNot Nothing AndAlso illuminationNode.Attributes("DMDCanvasLayerPosition") IsNot Nothing Then
+                    .DMDCanvasLayerPosition = Math.Max(0, CInt(illuminationNode.Attributes("DMDCanvasLayerPosition").InnerText))
+                End If
+                If illuminationNode IsNot Nothing AndAlso topnode.SelectNodes("Illumination/Bulb") IsNot Nothing Then
                     For Each innerNode As Xml.XmlElement In topnode.SelectNodes("Illumination/Bulb")
                         Dim bulb As Illumination.BulbInfo = New Illumination.BulbInfo()
                         bulb.ID = CInt(innerNode.Attributes("ID").InnerText)
+                        If innerNode.Attributes("LayerOrder") IsNot Nothing Then bulb.LayerOrder = CInt(innerNode.Attributes("LayerOrder").InnerText)
                         If innerNode.Attributes("B2SID") IsNot Nothing Then
                             bulb.B2SID = CInt(innerNode.Attributes("B2SID").InnerText)
                         End If
@@ -316,6 +342,21 @@ Public Class Save
                                                                      "ArtworkPixelLighting",
                                                                      If(defaultArtworkPixelLighting, 1, 0),
                                                                      0, 1) = 1)
+                        bulb.SeparateLightLayer = (ReadIntAttribute(innerNode, "SeparateLightLayer", 0, 0, 1) = 1)
+                        bulb.DynamicFrontLighting = (ReadIntAttribute(innerNode, "DynamicFrontLighting", 0, 0, 1) = 1)
+                        bulb.DynamicFrontShowLight = (ReadIntAttribute(innerNode, "DynamicFrontShowLight", 0, 0, 1) = 1)
+                        bulb.DynamicFrontTargetSnippetID = ReadIntAttribute(innerNode, "DynamicFrontTargetSnippetID", 0, 0, Integer.MaxValue)
+                        bulb.DynamicFrontTargetSnippetIDs.Clear()
+                        bulb.DynamicFrontTargetSelectionDefined = (innerNode.Attributes("DynamicFrontTargetSnippetIDs") IsNot Nothing)
+                        If bulb.DynamicFrontTargetSelectionDefined Then
+                            For Each token As String In innerNode.Attributes("DynamicFrontTargetSnippetIDs").InnerText.Split("|"c)
+                                Dim targetID As Integer = 0
+                                If Integer.TryParse(token.Trim(), targetID) AndAlso targetID > 0 AndAlso
+                                   Not bulb.DynamicFrontTargetSnippetIDs.Contains(targetID) Then
+                                    bulb.DynamicFrontTargetSnippetIDs.Add(targetID)
+                                End If
+                            Next
+                        End If
                         bulb.BlinkEnabled = (ReadIntAttribute(innerNode, "BlinkEnabled", 0, 0, 1) = 1)
                         bulb.BlinkInterval = ReadIntAttribute(innerNode, "BlinkInterval", 500, 1, 60000)
                         ' Read enhanced/flasher values defensively.  Older projects and interrupted
@@ -325,12 +366,13 @@ Public Class Save
                         bulb.GlowSpread = ReadIntAttribute(innerNode, "GlowSpread", bulb.GlowSpread, 0, 1000)
                         If innerNode.Attributes("InFrontOfGlobalMask") IsNot Nothing Then bulb.InFrontOfGlobalMask = (innerNode.Attributes("InFrontOfGlobalMask").InnerText = "1")
                         If innerNode.Attributes("GlobalMaskLayerExplicit") IsNot Nothing Then bulb.GlobalMaskLayerExplicit = (innerNode.Attributes("GlobalMaskLayerExplicit").InnerText = "1")
-                        bulb.LightBehindCanvas = (ReadIntAttribute(innerNode, "LightBehindCanvas", 0, 0, 1) = 1)
                         bulb.GlowSoftness = ReadIntAttribute(innerNode, "GlowSoftness", bulb.GlowSoftness, 0, 300)
                         bulb.GlowFalloff = ReadIntAttribute(innerNode, "GlowFalloff", bulb.GlowFalloff, 0, 300)
                         bulb.LightDiffusion = ReadIntAttribute(innerNode, "LightDiffusion", bulb.LightDiffusion, 0, 300)
                         bulb.LightTemperature = ReadIntAttribute(innerNode, "LightTemperature", 4000, 2000, 6500)
                         bulb.LightRotationAngle = ReadSingleAttribute(innerNode, "LightRotationAngle", 0.0F, -360.0F, 360.0F)
+                        Illumination.TextShapeXml.Read(innerNode, bulb)
+                        bulb.TextVertical = (innerNode.Attributes("TextVertical") IsNot Nothing AndAlso innerNode.Attributes("TextVertical").InnerText = "1")
                         bulb.IlluMode = CType(ReadIntAttribute(innerNode, "IlluMode", CInt(bulb.IlluMode), 0, 1), Illumination.eIlluMode)
                         Dim maximumGlowIntensity As Integer = If(bulb.UsesArtworkPixelRenderer OrElse Not String.IsNullOrEmpty(bulb.Text), 1600, 800)
                         bulb.GlowIntensity = ReadIntAttribute(innerNode, "GlowIntensity", bulb.GlowIntensity, 0, maximumGlowIntensity)
@@ -400,7 +442,11 @@ Public Class Save
                             End If
                         End If
                         bulb.SnippitInfo.Brightness = ReadIntAttribute(innerNode, "SnippitBrightness", 100, 0, 200)
-                        bulb.SnippitInfo.BehindCanvas = (ReadIntAttribute(innerNode, "SnippitBehindCanvas", 0, 0, 1) = 1)
+                        bulb.SnippitInfo.MaskEdgeSoftness = ReadIntAttribute(innerNode, "SnippitMaskEdgeSoftness", 0, 0, 300)
+                        bulb.SnippitInfo.MaskOutwardDiffusion = ReadIntAttribute(innerNode, "SnippitMaskOutwardDiffusion", 0, 0, 300)
+                        bulb.SnippitInfo.MaskShiftEdge = ReadIntAttribute(innerNode, "SnippitMaskShiftEdge", 0, -100, 100)
+                        bulb.SnippitInfo.InfinityLightsGroup = If(innerNode.Attributes("InfinityLightsGroup") Is Nothing, String.Empty, innerNode.Attributes("InfinityLightsGroup").InnerText)
+                        bulb.SnippitInfo.InfinityLightsSettings = If(innerNode.Attributes("InfinityLightsSettings") Is Nothing, String.Empty, innerNode.Attributes("InfinityLightsSettings").InnerText)
                         bulb.SnippitInfo.MotionPathDuration = ReadIntAttribute(innerNode, "MotionPathDuration", 3000, 250, 30000)
                         bulb.SnippitInfo.MotionPathLoop = (ReadIntAttribute(innerNode, "MotionPathLoop", 0, 0, 1) = 1)
                         bulb.SnippitInfo.MotionPathSwitchID = ReadIntAttribute(innerNode, "MotionPathSwitchID", 0, 0, 255)
@@ -441,12 +487,40 @@ Public Class Save
                         bulb.SnippitInfo.PivotDuration = ReadIntAttribute(innerNode, "PivotDuration", 80, 10, 5000)
                         bulb.SnippitInfo.PivotRandomStrength = ReadSingleAttribute(innerNode, "PivotRandomStrength", 0.0F, 0.0F, 100.0F)
                         bulb.SnippitInfo.PivotAutomaticOscillation = ReadIntAttribute(innerNode, "PivotAutomaticOscillation", 0, 0, 1) = 1
+                        bulb.SnippitInfo.PivotPhysicsEnabled = ReadIntAttribute(innerNode, "PivotPhysicsEnabled", 0, 0, 1) = 1
+                        bulb.SnippitInfo.PivotPhysicsWeight = ReadSingleAttribute(innerNode, "PivotPhysicsWeight", 1.0F, 0.1F, 100.0F)
+                        bulb.SnippitInfo.PivotPhysicsFriction = ReadSingleAttribute(innerNode, "PivotPhysicsFriction", 1.25F, 0.0F, 20.0F)
+                        bulb.SnippitInfo.PivotPhysicsGrip = ReadSingleAttribute(innerNode, "PivotPhysicsGrip", 0.5F, 0.0F, 1.0F)
+                        bulb.SnippitInfo.PivotPhysicsResponseMode = ReadIntAttribute(innerNode, "PivotPhysicsResponseMode", 0, 0, 2)
+                        bulb.SnippitInfo.PivotPhysicsKnockdownAngle = ReadSingleAttribute(innerNode, "PivotPhysicsKnockdownAngle", 90.0F, -360.0F, 360.0F)
+                        bulb.SnippitInfo.PivotPhysicsKnockdownDuration = ReadIntAttribute(innerNode, "PivotPhysicsKnockdownDuration", 180, 10, 5000)
+                        bulb.SnippitInfo.PivotPhysicsResetDelay = ReadIntAttribute(innerNode, "PivotPhysicsResetDelay", 1000, 0, 30000)
+                        bulb.SnippitInfo.PivotWeightEnabled = ReadIntAttribute(innerNode, "PivotWeight", 0, 0, 1) = 1
+                        bulb.SnippitInfo.PivotWeightX = ReadSingleAttribute(innerNode, "PivotWeightX", 0.5F, -100000.0F, 100000.0F)
+                        bulb.SnippitInfo.PivotWeightY = ReadSingleAttribute(innerNode, "PivotWeightY", 1.0F, -100000.0F, 100000.0F)
+                        bulb.SnippitInfo.PivotWeightStrength = ReadSingleAttribute(innerNode, "PivotWeightStrength", 50.0F, 1.0F, 100.0F)
                         bulb.SnippitInfo.PivotTriggerType = ReadIntAttribute(innerNode, "PivotTriggerType", 1, 0, 5)
                         bulb.SnippitInfo.PivotTriggerID = ReadIntAttribute(innerNode, "PivotTriggerID", 0, 0, 255)
                         bulb.SnippitInfo.PivotDownTrigger = If(innerNode.Attributes("PivotDownTrigger") Is Nothing, String.Empty, innerNode.Attributes("PivotDownTrigger").InnerText.Trim())
                         bulb.SnippitInfo.PivotUpTrigger = If(innerNode.Attributes("PivotUpTrigger") Is Nothing, String.Empty, innerNode.Attributes("PivotUpTrigger").InnerText.Trim())
+                        bulb.SnippitInfo.PivotTriggerReverse = ReadIntAttribute(innerNode, "PivotTriggerReverse", 0, 0, 1) = 1
+                        bulb.SnippitInfo.PivotPositionCount = ReadIntAttribute(innerNode, "PivotPositions", 0, 0, 360)
+                        If bulb.SnippitInfo.PivotPositionCount < 2 Then bulb.SnippitInfo.PivotPositionCount = 0
+                        bulb.SnippitInfo.PivotPositionStart = ReadIntAttribute(innerNode, "PivotPositionStart", 1, 1, 360)
+                        bulb.SnippitInfo.PivotPositionDirection = If(ReadIntAttribute(innerNode, "PivotPositionDirection", 1, -1, 1) < 0, -1, 1)
+                        bulb.SnippitInfo.PivotPositionArc = bulb.SnippitInfo.PivotPositionCount >= 2 AndAlso ReadIntAttribute(innerNode, "PivotPositionArc", 0, 0, 1) = 1
+                        bulb.SnippitInfo.PivotStrikeTarget = If(innerNode.Attributes("PivotStrikeTarget") Is Nothing, String.Empty, innerNode.Attributes("PivotStrikeTarget").InnerText.Trim())
+                        bulb.SnippitInfo.PivotStrikeStrength = ReadSingleAttribute(innerNode, "PivotStrikeStrength", 100.0F, 1.0F, 300.0F)
+                        bulb.SnippitInfo.PivotStrikeContact = Not (innerNode.Attributes("PivotStrikeContact") IsNot Nothing AndAlso innerNode.Attributes("PivotStrikeContact").InnerText.Trim() = "0")
+                        bulb.SnippitInfo.PivotStrikeDirection = If(ReadIntAttribute(innerNode, "PivotStrikeDirection", 1, -1, 1) < 0, -1, 1)
                         bulb.SnippitInfo.PhysicsBall = (ReadIntAttribute(innerNode, "PhysicsBall", 0, 0, 1) = 1)
                         bulb.SnippitInfo.PhysicsFlipperName = If(innerNode.Attributes("PhysicsFlipperName") Is Nothing, String.Empty, innerNode.Attributes("PhysicsFlipperName").InnerText.Trim())
+                        bulb.SnippitInfo.PhysicsPivotTargetNames.Clear()
+                        If innerNode.Attributes("PhysicsPivotTargetNames") IsNot Nothing Then
+                            bulb.SnippitInfo.PhysicsPivotTargetNames.AddRange(innerNode.Attributes("PhysicsPivotTargetNames").InnerText.Split("|"c).Select(Function(name) name.Trim()).Where(Function(name) name.Length > 0))
+                        ElseIf bulb.SnippitInfo.PhysicsFlipperName.Length > 0 Then
+                            bulb.SnippitInfo.PhysicsPivotTargetNames.Add(bulb.SnippitInfo.PhysicsFlipperName)
+                        End If
                         bulb.SnippitInfo.PhysicsBounds = If(innerNode.Attributes("PhysicsBounds") Is Nothing, String.Empty, innerNode.Attributes("PhysicsBounds").InnerText.Trim())
                         bulb.SnippitInfo.PhysicsGravity = ReadSingleAttribute(innerNode, "PhysicsGravity", 800.0F, 0.0F, 10000.0F)
                         bulb.SnippitInfo.PhysicsFlipperStrength = ReadSingleAttribute(innerNode, "PhysicsFlipperStrength", 1.0F, 0.0F, 5.0F)
@@ -472,12 +546,21 @@ Public Class Save
                             If innerNode.Attributes("PhysicsObstacleBounces") IsNot Nothing Then bulb.SnippitInfo.PhysicsObstacleBounces.AddRange(ParsePhysicsObstacleBounces(innerNode.Attributes("PhysicsObstacleBounces").InnerText))
                         If innerNode.Attributes("PhysicsSwitchZones") IsNot Nothing Then ParsePhysicsSwitchZones(innerNode.Attributes("PhysicsSwitchZones").InnerText, bulb.SnippitInfo.PhysicsSwitchZones, bulb.SnippitInfo.PhysicsSwitchIDs)
                         If innerNode.Attributes("PhysicsSwitchAngles") IsNot Nothing Then ParsePhysicsSwitchAngles(innerNode.Attributes("PhysicsSwitchAngles").InnerText, bulb.SnippitInfo.PhysicsSwitchAngles)
+                        If innerNode.Attributes("PhysicsSwitchSoundNames") IsNot Nothing Then bulb.SnippitInfo.PhysicsSwitchSoundNames.AddRange(ParsePhysicsSwitchStrings(innerNode.Attributes("PhysicsSwitchSoundNames").InnerText))
+                        If innerNode.Attributes("PhysicsSwitchSoundData") IsNot Nothing Then bulb.SnippitInfo.PhysicsSwitchSoundData.AddRange(ParsePhysicsSwitchStrings(innerNode.Attributes("PhysicsSwitchSoundData").InnerText))
+                        If innerNode.Attributes("PhysicsSwitchSoundVolumes") IsNot Nothing Then bulb.SnippitInfo.PhysicsSwitchSoundVolumes.AddRange(ParsePhysicsSwitchVolumes(innerNode.Attributes("PhysicsSwitchSoundVolumes").InnerText))
                         While bulb.SnippitInfo.PhysicsSwitchAngles.Count < bulb.SnippitInfo.PhysicsSwitchZones.Count
                             bulb.SnippitInfo.PhysicsSwitchAngles.Add(0.0F)
                         End While
                         While bulb.SnippitInfo.PhysicsSwitchAngles.Count > bulb.SnippitInfo.PhysicsSwitchZones.Count
                             bulb.SnippitInfo.PhysicsSwitchAngles.RemoveAt(bulb.SnippitInfo.PhysicsSwitchAngles.Count - 1)
                         End While
+                        While bulb.SnippitInfo.PhysicsSwitchSoundNames.Count < bulb.SnippitInfo.PhysicsSwitchZones.Count : bulb.SnippitInfo.PhysicsSwitchSoundNames.Add(String.Empty) : End While
+                        While bulb.SnippitInfo.PhysicsSwitchSoundData.Count < bulb.SnippitInfo.PhysicsSwitchZones.Count : bulb.SnippitInfo.PhysicsSwitchSoundData.Add(String.Empty) : End While
+                        While bulb.SnippitInfo.PhysicsSwitchSoundVolumes.Count < bulb.SnippitInfo.PhysicsSwitchZones.Count : bulb.SnippitInfo.PhysicsSwitchSoundVolumes.Add(100) : End While
+                        While bulb.SnippitInfo.PhysicsSwitchSoundNames.Count > bulb.SnippitInfo.PhysicsSwitchZones.Count : bulb.SnippitInfo.PhysicsSwitchSoundNames.RemoveAt(bulb.SnippitInfo.PhysicsSwitchSoundNames.Count - 1) : End While
+                        While bulb.SnippitInfo.PhysicsSwitchSoundData.Count > bulb.SnippitInfo.PhysicsSwitchZones.Count : bulb.SnippitInfo.PhysicsSwitchSoundData.RemoveAt(bulb.SnippitInfo.PhysicsSwitchSoundData.Count - 1) : End While
+                        While bulb.SnippitInfo.PhysicsSwitchSoundVolumes.Count > bulb.SnippitInfo.PhysicsSwitchZones.Count : bulb.SnippitInfo.PhysicsSwitchSoundVolumes.RemoveAt(bulb.SnippitInfo.PhysicsSwitchSoundVolumes.Count - 1) : End While
                         bulb.SnippitInfo.PhysicsLauncherEnabled = ReadIntegerAttribute(innerNode, "PhysicsLauncherEnabled", 0, 0, 1) = 1
                         bulb.SnippitInfo.PhysicsLauncherFollowPivot = ReadIntegerAttribute(innerNode, "PhysicsLauncherFollowPivot", 0, 0, 1) = 1
                         bulb.SnippitInfo.PhysicsLauncherTriggerType = ReadIntegerAttribute(innerNode, "PhysicsLauncherTriggerType", 1, 1, 5)
@@ -489,12 +572,24 @@ Public Class Save
                         bulb.SnippitInfo.PhysicsLauncherRandomAngle = ReadSingleAttribute(innerNode, "PhysicsLauncherRandomAngle", 0.0F, 0.0F, 180.0F)
                         bulb.SnippitInfo.PhysicsLauncherRandomStrength = ReadSingleAttribute(innerNode, "PhysicsLauncherRandomStrength", 0.0F, 0.0F, 100.0F)
                         bulb.SnippitInfo.PhysicsLauncherCaptureRadius = ReadSingleAttribute(innerNode, "PhysicsLauncherCaptureRadius", 45.0F, 5.0F, 500.0F)
+                        bulb.SnippitInfo.PhysicsLauncher2Enabled = ReadIntegerAttribute(innerNode, "PhysicsLauncher2Enabled", 0, 0, 1) = 1
+                        bulb.SnippitInfo.PhysicsLauncher2TriggerType = ReadIntegerAttribute(innerNode, "PhysicsLauncher2TriggerType", 3, 1, 5)
+                        bulb.SnippitInfo.PhysicsLauncher2TriggerID = ReadIntegerAttribute(innerNode, "PhysicsLauncher2TriggerID", 0, 0, 255)
+                        bulb.SnippitInfo.PhysicsLauncher2X = ReadSingleAttribute(innerNode, "PhysicsLauncher2X", bulb.SnippitInfo.PhysicsLauncherX, -100000.0F, 100000.0F)
+                        bulb.SnippitInfo.PhysicsLauncher2Y = ReadSingleAttribute(innerNode, "PhysicsLauncher2Y", bulb.SnippitInfo.PhysicsLauncherY, -100000.0F, 100000.0F)
+                        bulb.SnippitInfo.PhysicsLauncher2Angle = ReadSingleAttribute(innerNode, "PhysicsLauncher2Angle", -90.0F, -360.0F, 360.0F)
+                        bulb.SnippitInfo.PhysicsLauncher2Strength = ReadSingleAttribute(innerNode, "PhysicsLauncher2Strength", 900.0F, 0.0F, 10000.0F)
+                        bulb.SnippitInfo.PhysicsLauncher2RandomAngle = ReadSingleAttribute(innerNode, "PhysicsLauncher2RandomAngle", 0.0F, 0.0F, 180.0F)
+                        bulb.SnippitInfo.PhysicsLauncher2RandomStrength = ReadSingleAttribute(innerNode, "PhysicsLauncher2RandomStrength", 0.0F, 0.0F, 100.0F)
+                        bulb.SnippitInfo.PhysicsLauncher2CaptureRadius = ReadSingleAttribute(innerNode, "PhysicsLauncher2CaptureRadius", 45.0F, 5.0F, 500.0F)
                         If innerNode.Attributes("MotionPathPoints") IsNot Nothing Then
                             bulb.SnippitInfo.MotionPathPoints.AddRange(ParseMotionPathPoints(innerNode.Attributes("MotionPathPoints").InnerText))
                         End If
                         If innerNode.Attributes("MotionPathExitPoints") IsNot Nothing Then
                             bulb.SnippitInfo.MotionPathExitPoints.AddRange(ParseMotionPathPoints(innerNode.Attributes("MotionPathExitPoints").InnerText))
                         End If
+                        Dim loadedPathAnim As PathAnimSettings = PathAnimSettings.ReadFrom(innerNode)
+                        If loadedPathAnim IsNot Nothing Then bulb.SnippitInfo.PathAnim = loadedPathAnim
                         If innerNode.Attributes("AutomaticRotationEnabled") IsNot Nothing Then
                             bulb.SnippitInfo.AutomaticRotationEnabled = (innerNode.Attributes("AutomaticRotationEnabled").InnerText = "1")
                         End If
@@ -535,7 +630,9 @@ Public Class Save
                     Next
                     RestoreDesignerStackOrder(mybulbs, mybulbstackorders)
                     RestoreDesignerStackOrder(mydmdbulbs, mydmdbulbstackorders)
+                    .EnsureUnifiedLayerDeck()
                 End If
+                .EnsureUnifiedLayerDeck()
 
                 ' get standard thumbnail image
                 If topnode.SelectSingleNode("Images/ThumbnailImages/MainImage") IsNot Nothing Then
@@ -610,7 +707,8 @@ Public Class Save
     Public Sub SaveData(ByRef _backglassData As Backglass.Data,
                         ByRef serializedXml As Xml.XmlDocument)
 
-            ' Serialize the editable project for embedding inside the one .B2SPro file.
+            ' Serialize the private editable .b2s project. Runtime .B2SPro
+            ' exports are created separately by Coding.
             Dim XML As Xml.XmlDocument = New Xml.XmlDocument
             Dim nodeHeader As Xml.XmlElement = XML.CreateElement("B2SBackglassData")
             Dim nodeScores As Xml.XmlElement = XML.CreateElement("Scores")
@@ -620,6 +718,10 @@ Public Class Save
             XML.AppendChild(nodeHeader)
             nodeHeader.SetAttribute("Version", SaveVersion)
             With _backglassData
+                .EnsureUnifiedLayerDeck()
+                nodeIllumination.SetAttribute("UnifiedLayerDeck", "1")
+                nodeIllumination.SetAttribute("CanvasLayerPosition", .CanvasLayerPosition.ToString())
+                If .DMDCanvasLayerPosition > 0 Then nodeIllumination.SetAttribute("DMDCanvasLayerPosition", .DMDCanvasLayerPosition.ToString())
                 AddXMLAttribute(XML, nodeHeader, "ProjectGUID", "Value", .ProjectGUID)
                 AddXMLAttribute(XML, nodeHeader, "ProjectGUID2", "Value", .ProjectGUID2)
                 If Not String.IsNullOrEmpty(.GlobalIlluminationMaskData) Then
@@ -668,6 +770,12 @@ Public Class Save
                     AddXMLAttribute(XML, nodeHeader, "DMDCopyAreaY", "Value", CInt(.DMDCopyArea.Location.Y).ToString())
                     AddXMLAttribute(XML, nodeHeader, "DMDCopyAreaWidth", "Value", CInt(.DMDCopyArea.Size.Width).ToString())
                     AddXMLAttribute(XML, nodeHeader, "DMDCopyAreaHeight", "Value", CInt(.DMDCopyArea.Size.Height).ToString())
+                End If
+                ' B2S Pro: the imported <Displays> element (VPX B2S plugin DMD positions), unchanged
+                If Not String.IsNullOrEmpty(.DisplaysXml) Then
+                    Dim displaysDoc As New Xml.XmlDocument()
+                    displaysDoc.LoadXml(.DisplaysXml)
+                    nodeHeader.AppendChild(XML.ImportNode(displaysDoc.DocumentElement, True))
                 End If
 
                 ' add animations
@@ -733,6 +841,9 @@ Public Class Save
                             nodeScore.SetAttribute("Parent", If((score.Key >= 1000000), "DMD", "Backglass"))
                             nodeScore.SetAttribute("ReelType", .ReelType.ToString())
                             If ReelLibraryChanges.KeepDigitAspect(score.Value) Then nodeScore.SetAttribute("KeepDigitAspect", "1")
+                            If .ReelDigitWidth > 0 Then nodeScore.SetAttribute("ReelDigitWidth", .ReelDigitWidth.ToString())
+                            If .DigitsOnly Then nodeScore.SetAttribute("ReelDigitsOnly", "1")
+                            If .DigitsOnly AndAlso Not .DigitsColor.IsEmpty Then nodeScore.SetAttribute("ReelDigitsColor", Color2String(.DigitsColor))
                             If .ReelColor <> Nothing Then
                                 nodeScore.SetAttribute("ReelColor", Color2String(.ReelColor))
                             End If
@@ -749,10 +860,10 @@ Public Class Save
                             nodeScore.SetAttribute("Spacing", .Spacing.ToString())
                             nodeScore.SetAttribute("DisplayState", CInt(.DisplayState).ToString())
                             nodeScore.SetAttribute("ZOrder", .ZOrder.ToString())
+                            nodeScore.SetAttribute("LayerOrder", .LayerOrder.ToString())
                             Dim designerStackOrder As Integer
                             Dim stackOrders As Generic.Dictionary(Of ReelAndLED.ScoreInfo, Integer) = If(.ParentForm = eParentForm.DMD, dmdscorestackorders, scorestackorders)
                             If stackOrders.TryGetValue(score.Value, designerStackOrder) Then nodeScore.SetAttribute("DesignerStackOrder", designerStackOrder.ToString())
-                            nodeScore.SetAttribute("BehindCanvas", If(.BehindCanvas, "1", "0"))
                             If Math.Abs(.RotationAngle) > 0.001F Then
                                 nodeScore.SetAttribute("RotationAngle", .RotationAngle.ToString(Globalization.CultureInfo.InvariantCulture))
                             End If
@@ -770,6 +881,20 @@ Public Class Save
                                 nodeScore.SetAttribute("Reel3DTemperature", Math.Max(2000, Math.Min(6500, .Reel3DTemperature)).ToString())
                                 nodeScore.SetAttribute("Reel3DDepth", Math.Max(0, Math.Min(200, .Reel3DDepth)).ToString())
                                 nodeScore.SetAttribute("Reel3DGlass", Math.Max(0, Math.Min(200, .Reel3DGlass)).ToString())
+                                ' Classic files stay as before; the realistic settings are kept in
+                                ' the project once they differ from the defaults or are in use.
+                                If .Reel3DStyle <> 0 OrElse .Reel3DCurve <> 100 OrElse .Reel3DShadow <> 100 Then
+                                    nodeScore.SetAttribute("Reel3DStyle", Math.Max(0, Math.Min(ReelBehindGlass.Style, .Reel3DStyle)).ToString())
+                                    nodeScore.SetAttribute("Reel3DCurve", Math.Max(0, Math.Min(ReelRealistic.MaximumCurve, .Reel3DCurve)).ToString())
+                                    nodeScore.SetAttribute("Reel3DShadow", Math.Max(0, Math.Min(200, .Reel3DShadow)).ToString())
+                                End If
+                                If .Reel3DGlassStyle <> 0 Then nodeScore.SetAttribute("Reel3DGlassStyle", Math.Max(0, Math.Min(ReelGlass.MaximumStyle, .Reel3DGlassStyle)).ToString())
+                                If .Reel3DDividers Then
+                                    nodeScore.SetAttribute("Reel3DDividers", "1")
+                                    nodeScore.SetAttribute("Reel3DDividerWidth", Math.Max(ReelDivider.MinimumWidth, Math.Min(ReelDivider.MaximumWidth, .Reel3DDividerWidth)).ToString())
+                                End If
+                                ' Reel glass sliders: written for Behind glass and whenever they are in use.
+                                If .BehindGlass IsNot Nothing AndAlso (.Reel3DStyle = ReelBehindGlass.Style OrElse Not .BehindGlass.IsNeutral()) Then .BehindGlass.WriteTo(nodeScore)
                             End If
                             nodeScore.SetAttribute("LocX", .Location.X)
                             nodeScore.SetAttribute("LocY", .Location.Y)
@@ -820,17 +945,34 @@ Public Class Save
                             nodeBulb.SetAttribute("Intensity", .Intensity.ToString())
                             nodeBulb.SetAttribute("LightPurpose", CInt(.LightPurpose).ToString())
                             nodeBulb.SetAttribute("ArtworkPixelLighting", If(.ArtworkPixelLighting, "1", "0"))
+                            nodeBulb.SetAttribute("SeparateLightLayer", If(.SeparateLightLayer, "1", "0"))
+                            nodeBulb.SetAttribute("DynamicFrontLighting", If(.DynamicFrontLighting, "1", "0"))
+                            nodeBulb.SetAttribute("DynamicFrontShowLight", If(.DynamicFrontShowLight, "1", "0"))
+                            Dim selectedDynamicFrontTargetIDs As Integer() = .DynamicFrontTargetSnippetIDs.
+                                Where(Function(targetID) targetID > 0).Distinct().ToArray()
+                            Dim legacyDynamicFrontTargetID As Integer = Math.Max(0, .DynamicFrontTargetSnippetID)
+                            If .DynamicFrontTargetSelectionDefined Then
+                                legacyDynamicFrontTargetID = If(selectedDynamicFrontTargetIDs.Length > 0,
+                                                                selectedDynamicFrontTargetIDs(0), 0)
+                            End If
+                            nodeBulb.SetAttribute("DynamicFrontTargetSnippetID", legacyDynamicFrontTargetID.ToString())
+                            If .DynamicFrontTargetSelectionDefined Then
+                                nodeBulb.SetAttribute("DynamicFrontTargetSnippetIDs",
+                                                      String.Join("|", selectedDynamicFrontTargetIDs.
+                                                          Select(Function(targetID) targetID.ToString()).ToArray()))
+                            End If
                             nodeBulb.SetAttribute("BlinkEnabled", If(.BlinkEnabled, "1", "0"))
                             nodeBulb.SetAttribute("BlinkInterval", Math.Max(1, Math.Min(60000, .BlinkInterval)).ToString())
                             nodeBulb.SetAttribute("GlowSpread", .GlowSpread.ToString())
                             nodeBulb.SetAttribute("InFrontOfGlobalMask", If(.InFrontOfGlobalMask, "1", "0"))
                             nodeBulb.SetAttribute("GlobalMaskLayerExplicit", If(.GlobalMaskLayerExplicit, "1", "0"))
-                            nodeBulb.SetAttribute("LightBehindCanvas", If(.LightBehindCanvas, "1", "0"))
                             nodeBulb.SetAttribute("GlowSoftness", .GlowSoftness.ToString())
                             nodeBulb.SetAttribute("GlowFalloff", .GlowFalloff.ToString())
                             nodeBulb.SetAttribute("LightDiffusion", .LightDiffusion.ToString())
                             nodeBulb.SetAttribute("LightTemperature", Math.Max(2000, Math.Min(6500, .LightTemperature)).ToString())
                             nodeBulb.SetAttribute("LightRotationAngle", .LightRotationAngle.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                            Illumination.TextShapeXml.Write(nodeBulb, .TextShape())
+                            If .TextVertical Then nodeBulb.SetAttribute("TextVertical", "1")
                             nodeBulb.SetAttribute("GlowIntensity", .GlowIntensity.ToString())
                             nodeBulb.SetAttribute("GlowBlendMode", .GlowBlendMode.ToString())
                             nodeBulb.SetAttribute("GlowPreviewQuality", .GlowPreviewQuality.ToString())
@@ -863,13 +1005,18 @@ Public Class Save
                             End If
                             nodeBulb.SetAttribute("IlluMode", CInt(.IlluMode).ToString())
                             nodeBulb.SetAttribute("ZOrder", .ZOrder.ToString())
+                            nodeBulb.SetAttribute("LayerOrder", .LayerOrder.ToString())
                             Dim designerStackOrder As Integer
                             Dim stackOrders As Generic.Dictionary(Of Illumination.BulbInfo, Integer) = If(.ParentForm = eParentForm.DMD, dmdbulbstackorders, bulbstackorders)
                             If stackOrders.TryGetValue(bulb.Value, designerStackOrder) Then nodeBulb.SetAttribute("DesignerStackOrder", designerStackOrder.ToString())
                             nodeBulb.SetAttribute("IsImageSnippit", If(.IsImageSnippit, "1", "0"))
                             nodeBulb.SetAttribute("SnippitType", CInt(.SnippitInfo.SnippitType).ToString())
                             nodeBulb.SetAttribute("SnippitBrightness", Math.Max(0, Math.Min(200, .SnippitInfo.Brightness)).ToString())
-                            nodeBulb.SetAttribute("SnippitBehindCanvas", If(.SnippitInfo.BehindCanvas, "1", "0"))
+                            If .SnippitInfo.MaskEdgeSoftness <> 0 Then nodeBulb.SetAttribute("SnippitMaskEdgeSoftness", Math.Max(0, Math.Min(300, .SnippitInfo.MaskEdgeSoftness)).ToString())
+                            If .SnippitInfo.MaskOutwardDiffusion <> 0 Then nodeBulb.SetAttribute("SnippitMaskOutwardDiffusion", Math.Max(0, Math.Min(300, .SnippitInfo.MaskOutwardDiffusion)).ToString())
+                            If .SnippitInfo.MaskShiftEdge <> 0 Then nodeBulb.SetAttribute("SnippitMaskShiftEdge", Math.Max(-100, Math.Min(100, .SnippitInfo.MaskShiftEdge)).ToString())
+                            If Not String.IsNullOrEmpty(.SnippitInfo.InfinityLightsGroup) Then nodeBulb.SetAttribute("InfinityLightsGroup", .SnippitInfo.InfinityLightsGroup)
+                            If Not String.IsNullOrEmpty(.SnippitInfo.InfinityLightsSettings) Then nodeBulb.SetAttribute("InfinityLightsSettings", .SnippitInfo.InfinityLightsSettings)
                             If .IsImageSnippit Then
                                 nodeBulb.SetAttribute("PivotAnimation", If(.SnippitInfo.PivotAnimationEnabled, "1", "0"))
                                 nodeBulb.SetAttribute("PivotX", .SnippitInfo.PivotX.ToString(Globalization.CultureInfo.InvariantCulture))
@@ -881,13 +1028,43 @@ Public Class Save
                                 nodeBulb.SetAttribute("PivotDuration", Math.Max(10, Math.Min(5000, .SnippitInfo.PivotDuration)).ToString())
                                 nodeBulb.SetAttribute("PivotRandomStrength", Math.Max(0.0F, Math.Min(100.0F, .SnippitInfo.PivotRandomStrength)).ToString("R", Globalization.CultureInfo.InvariantCulture))
                                 If .SnippitInfo.PivotAutomaticOscillation Then nodeBulb.SetAttribute("PivotAutomaticOscillation", "1")
+                                If .SnippitInfo.PivotPhysicsEnabled Then nodeBulb.SetAttribute("PivotPhysicsEnabled", "1")
+                                nodeBulb.SetAttribute("PivotPhysicsWeight", Math.Max(0.1F, Math.Min(100.0F, .SnippitInfo.PivotPhysicsWeight)).ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                nodeBulb.SetAttribute("PivotPhysicsFriction", Math.Max(0.0F, Math.Min(20.0F, .SnippitInfo.PivotPhysicsFriction)).ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                nodeBulb.SetAttribute("PivotPhysicsGrip", Math.Max(0.0F, Math.Min(1.0F, .SnippitInfo.PivotPhysicsGrip)).ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                nodeBulb.SetAttribute("PivotPhysicsResponseMode", Math.Max(0, Math.Min(2, .SnippitInfo.PivotPhysicsResponseMode)).ToString())
+                                nodeBulb.SetAttribute("PivotPhysicsKnockdownAngle", Math.Max(-360.0F, Math.Min(360.0F, .SnippitInfo.PivotPhysicsKnockdownAngle)).ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                nodeBulb.SetAttribute("PivotPhysicsKnockdownDuration", Math.Max(10, Math.Min(5000, .SnippitInfo.PivotPhysicsKnockdownDuration)).ToString())
+                                nodeBulb.SetAttribute("PivotPhysicsResetDelay", Math.Max(0, Math.Min(30000, .SnippitInfo.PivotPhysicsResetDelay)).ToString())
+                                If .SnippitInfo.PivotPhysicsEnabled AndAlso .SnippitInfo.PivotWeightEnabled Then
+                                    nodeBulb.SetAttribute("PivotWeight", "1")
+                                    nodeBulb.SetAttribute("PivotWeightX", .SnippitInfo.PivotWeightX.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                    nodeBulb.SetAttribute("PivotWeightY", .SnippitInfo.PivotWeightY.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                    nodeBulb.SetAttribute("PivotWeightStrength", Math.Max(1.0F, Math.Min(100.0F, .SnippitInfo.PivotWeightStrength)).ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                End If
                                 nodeBulb.SetAttribute("PivotTriggerType", Math.Max(0, Math.Min(5, .SnippitInfo.PivotTriggerType)).ToString())
                                 nodeBulb.SetAttribute("PivotTriggerID", Math.Max(0, Math.Min(255, .SnippitInfo.PivotTriggerID)).ToString())
                                 nodeBulb.SetAttribute("PivotDownTrigger", .SnippitInfo.PivotDownTrigger.Trim())
                                 nodeBulb.SetAttribute("PivotUpTrigger", .SnippitInfo.PivotUpTrigger.Trim())
+                                If .SnippitInfo.PivotTriggerReverse Then nodeBulb.SetAttribute("PivotTriggerReverse", "1")
+                                If .SnippitInfo.PivotPositionCount >= 2 Then
+                                    nodeBulb.SetAttribute("PivotPositions", Math.Min(360, .SnippitInfo.PivotPositionCount).ToString())
+                                    nodeBulb.SetAttribute("PivotPositionStart", Math.Max(1, Math.Min(.SnippitInfo.PivotPositionCount, .SnippitInfo.PivotPositionStart)).ToString())
+                                    nodeBulb.SetAttribute("PivotPositionDirection", If(.SnippitInfo.PivotPositionDirection < 0, "-1", "1"))
+                                    If .SnippitInfo.PivotPositionArc Then nodeBulb.SetAttribute("PivotPositionArc", "1")
+                                End If
+                                If .SnippitInfo.PivotAnimationEnabled AndAlso Not String.IsNullOrWhiteSpace(.SnippitInfo.PivotStrikeTarget) Then
+                                    nodeBulb.SetAttribute("PivotStrikeTarget", .SnippitInfo.PivotStrikeTarget.Trim())
+                                    nodeBulb.SetAttribute("PivotStrikeStrength", Math.Max(1.0F, Math.Min(300.0F, .SnippitInfo.PivotStrikeStrength)).ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                    If Not .SnippitInfo.PivotStrikeContact Then
+                                        nodeBulb.SetAttribute("PivotStrikeContact", "0")
+                                        nodeBulb.SetAttribute("PivotStrikeDirection", If(.SnippitInfo.PivotStrikeDirection < 0, "-1", "1"))
+                                    End If
+                                End If
                                 If .SnippitInfo.PhysicsBall OrElse .SnippitInfo.PhysicsFloorPoints.Count >= 2 OrElse .SnippitInfo.PhysicsBoundaryPaths.Count > 0 Then
                                     nodeBulb.SetAttribute("PhysicsBall", If(.SnippitInfo.PhysicsBall, "1", "0"))
                                     nodeBulb.SetAttribute("PhysicsFlipperName", .SnippitInfo.PhysicsFlipperName.Trim())
+                                    If .SnippitInfo.PhysicsPivotTargetNames.Count > 0 Then nodeBulb.SetAttribute("PhysicsPivotTargetNames", String.Join("|", .SnippitInfo.PhysicsPivotTargetNames.Select(Function(name) name.Replace("|", " ").Trim()).Where(Function(name) name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))
                                     If Not String.IsNullOrWhiteSpace(.SnippitInfo.PhysicsBounds) Then nodeBulb.SetAttribute("PhysicsBounds", .SnippitInfo.PhysicsBounds.Trim())
                                     nodeBulb.SetAttribute("PhysicsGravity", Math.Max(0.0F, Math.Min(10000.0F, .SnippitInfo.PhysicsGravity)).ToString("R", Globalization.CultureInfo.InvariantCulture))
                                     nodeBulb.SetAttribute("PhysicsFlipperStrength", Math.Max(0.0F, Math.Min(5.0F, .SnippitInfo.PhysicsFlipperStrength)).ToString("R", Globalization.CultureInfo.InvariantCulture))
@@ -906,6 +1083,11 @@ Public Class Save
                                     If .SnippitInfo.PhysicsSwitchAngles.Any(Function(angle) Math.Abs(angle) >= 0.001F) Then
                                         nodeBulb.SetAttribute("PhysicsSwitchAngles", SerializePhysicsSwitchAngles(.SnippitInfo.PhysicsSwitchZones.Count, .SnippitInfo.PhysicsSwitchAngles))
                                     End If
+                                    If .SnippitInfo.PhysicsSwitchSoundNames.Any(Function(name) Not String.IsNullOrWhiteSpace(name)) Then
+                                        nodeBulb.SetAttribute("PhysicsSwitchSoundNames", SerializePhysicsSwitchStrings(.SnippitInfo.PhysicsSwitchZones.Count, .SnippitInfo.PhysicsSwitchSoundNames))
+                                        nodeBulb.SetAttribute("PhysicsSwitchSoundData", SerializePhysicsSwitchStrings(.SnippitInfo.PhysicsSwitchZones.Count, .SnippitInfo.PhysicsSwitchSoundData))
+                                        nodeBulb.SetAttribute("PhysicsSwitchSoundVolumes", SerializePhysicsSwitchVolumes(.SnippitInfo.PhysicsSwitchZones.Count, .SnippitInfo.PhysicsSwitchSoundVolumes))
+                                    End If
                                 End If
                                 If .SnippitInfo.PhysicsLauncherEnabled Then
                                     nodeBulb.SetAttribute("PhysicsLauncherEnabled", "1")
@@ -919,6 +1101,18 @@ Public Class Save
                                     nodeBulb.SetAttribute("PhysicsLauncherRandomAngle", .SnippitInfo.PhysicsLauncherRandomAngle.ToString("R", Globalization.CultureInfo.InvariantCulture))
                                     nodeBulb.SetAttribute("PhysicsLauncherRandomStrength", .SnippitInfo.PhysicsLauncherRandomStrength.ToString("R", Globalization.CultureInfo.InvariantCulture))
                                     nodeBulb.SetAttribute("PhysicsLauncherCaptureRadius", .SnippitInfo.PhysicsLauncherCaptureRadius.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                    If .SnippitInfo.PhysicsLauncher2Enabled Then
+                                        nodeBulb.SetAttribute("PhysicsLauncher2Enabled", "1")
+                                        nodeBulb.SetAttribute("PhysicsLauncher2TriggerType", .SnippitInfo.PhysicsLauncher2TriggerType.ToString())
+                                        nodeBulb.SetAttribute("PhysicsLauncher2TriggerID", .SnippitInfo.PhysicsLauncher2TriggerID.ToString())
+                                        nodeBulb.SetAttribute("PhysicsLauncher2X", .SnippitInfo.PhysicsLauncher2X.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                        nodeBulb.SetAttribute("PhysicsLauncher2Y", .SnippitInfo.PhysicsLauncher2Y.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                        nodeBulb.SetAttribute("PhysicsLauncher2Angle", .SnippitInfo.PhysicsLauncher2Angle.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                        nodeBulb.SetAttribute("PhysicsLauncher2Strength", .SnippitInfo.PhysicsLauncher2Strength.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                        nodeBulb.SetAttribute("PhysicsLauncher2RandomAngle", .SnippitInfo.PhysicsLauncher2RandomAngle.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                        nodeBulb.SetAttribute("PhysicsLauncher2RandomStrength", .SnippitInfo.PhysicsLauncher2RandomStrength.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                        nodeBulb.SetAttribute("PhysicsLauncher2CaptureRadius", .SnippitInfo.PhysicsLauncher2CaptureRadius.ToString("R", Globalization.CultureInfo.InvariantCulture))
+                                    End If
                                 End If
                                 End If
                             End If
@@ -963,6 +1157,8 @@ Public Class Save
                                     nodeBulb.SetAttribute("MotionPathRemoveB2SID", Math.Max(0, Math.Min(250, .SnippitInfo.MotionPathRemoveB2SID)).ToString())
                                 End If
                             End If
+                            ' Path Animation: written only when enabled on an image snippet.
+                            If .IsImageSnippit Then .SnippitInfo.PathAnim.WriteTo(nodeBulb)
                             If .SnippitInfo.SnippitType <> eSnippitType.StandardImage Then
                                 If .SnippitInfo.SnippitType = eSnippitType.MechRotatingImage Then
                                     nodeBulb.SetAttribute("SnippitMechID", .SnippitInfo.SnippitMechID.ToString())
@@ -1196,7 +1392,7 @@ Public Class Save
             Dim item As RectangleF = zones(index)
             If item.Width <= 0 OrElse item.Height <= 0 Then Continue For
             Dim switchID As Integer = If(index < switchIDs.Count, switchIDs(index), 1)
-            encoded.Add(String.Join(",", {item.X.ToString("R", Globalization.CultureInfo.InvariantCulture), item.Y.ToString("R", Globalization.CultureInfo.InvariantCulture), item.Width.ToString("R", Globalization.CultureInfo.InvariantCulture), item.Height.ToString("R", Globalization.CultureInfo.InvariantCulture), Math.Max(1, Math.Min(255, switchID)).ToString(Globalization.CultureInfo.InvariantCulture)}))
+            encoded.Add(String.Join(",", {item.X.ToString("R", Globalization.CultureInfo.InvariantCulture), item.Y.ToString("R", Globalization.CultureInfo.InvariantCulture), item.Width.ToString("R", Globalization.CultureInfo.InvariantCulture), item.Height.ToString("R", Globalization.CultureInfo.InvariantCulture), Math.Max(0, Math.Min(255, switchID)).ToString(Globalization.CultureInfo.InvariantCulture)}))
         Next
         Return String.Join("|", encoded.ToArray())
     End Function
@@ -1209,10 +1405,40 @@ Public Class Save
             Dim switchID As Integer
             If parts.Length = 5 AndAlso Single.TryParse(parts(0), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, x) AndAlso Single.TryParse(parts(1), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, y) AndAlso Single.TryParse(parts(2), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, width) AndAlso Single.TryParse(parts(3), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture, height) AndAlso Integer.TryParse(parts(4), switchID) AndAlso width > 0 AndAlso height > 0 Then
                 zones.Add(New RectangleF(x, y, width, height))
-                switchIDs.Add(Math.Max(1, Math.Min(255, switchID)))
+                switchIDs.Add(Math.Max(0, Math.Min(255, switchID)))
             End If
         Next
     End Sub
+
+    Private Shared Function SerializePhysicsSwitchStrings(ByVal zoneCount As Integer, ByVal values As IList(Of String)) As String
+        Dim encoded As New List(Of String)()
+        For index As Integer = 0 To zoneCount - 1
+            encoded.Add(If(index < values.Count, If(values(index), String.Empty).Replace("|", "_"), String.Empty))
+        Next
+        Return String.Join("|", encoded.ToArray())
+    End Function
+
+    Private Shared Function ParsePhysicsSwitchStrings(ByVal value As String) As List(Of String)
+        Return New List(Of String)(If(value, String.Empty).Split(New Char() {"|"c}, StringSplitOptions.None))
+    End Function
+
+    Private Shared Function SerializePhysicsSwitchVolumes(ByVal zoneCount As Integer, ByVal volumes As IList(Of Integer)) As String
+        Dim encoded As New List(Of String)()
+        For index As Integer = 0 To zoneCount - 1
+            encoded.Add(Math.Max(0, Math.Min(200, If(index < volumes.Count, volumes(index), 100))).ToString(Globalization.CultureInfo.InvariantCulture))
+        Next
+        Return String.Join("|", encoded.ToArray())
+    End Function
+
+    Private Shared Function ParsePhysicsSwitchVolumes(ByVal value As String) As List(Of Integer)
+        Dim result As New List(Of Integer)()
+        For Each item As String In If(value, String.Empty).Split(New Char() {"|"c}, StringSplitOptions.None)
+            Dim volume As Integer
+            result.Add(If(Integer.TryParse(item, Globalization.NumberStyles.Integer, Globalization.CultureInfo.InvariantCulture, volume),
+                          Math.Max(0, Math.Min(200, volume)), 100))
+        Next
+        Return result
+    End Function
 
     Private Shared Function SerializePhysicsSwitchAngles(ByVal zoneCount As Integer, ByVal angles As IList(Of Single)) As String
         Dim encoded As New List(Of String)()

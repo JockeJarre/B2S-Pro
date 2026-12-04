@@ -79,11 +79,6 @@ Public Class B2SPictureBox
         Me.UpdateStyles()
     End Sub
 
-    ' Canvas illumination stays steady; blinking belongs to the dialog/runtime.
-    Private Function IsBlinkPhaseOn(ByVal bulb As Illumination.BulbInfo) As Boolean
-        Return True
-    End Function
-
     Private helper As HelperBase = New HelperBase()
 
     Public Event MyMouseDown(ByVal sender As Object, ByVal e As System.Windows.Forms.MouseEventArgs)
@@ -118,7 +113,7 @@ Public Class B2SPictureBox
     End Class
     Private ReadOnly lightLayerCache As New Generic.Dictionary(Of Integer, CachedLightLayer)()
     Private lightLayerCacheBytes As Long
-    Private Const MaxLightLayerCacheBytes As Long = 64L * 1024 * 1024
+    Private Const MaxLightLayerCacheBytes As Long = 96L * 1024 * 1024
 
     Private Sub ClearLightLayerCache()
         For Each entry As CachedLightLayer In lightLayerCache.Values
@@ -153,8 +148,6 @@ Public Class B2SPictureBox
     ' paints then draw only lightweight previews at their current positions.
     Private dragPreviewActive As Boolean = False
     Private dragPreviewBase As Bitmap = Nothing
-    Private dragPreviewCanvasPixels As Byte()
-    Private dragPreviewCanvasSize As Size
     Private ReadOnly dragPreviewBulbs As New Generic.List(Of Illumination.BulbInfo)()
     Private ReadOnly dragPreviewScores As New Generic.List(Of ReelAndLED.ScoreInfo)()
 
@@ -199,19 +192,37 @@ Public Class B2SPictureBox
         Return bulb.Name.Substring(0, separator + 1)
     End Function
 
+    ' Rendering and export can address the main and DMD picture boxes in the
+    ' same operation.  Use the collection owned by this picture box instead of
+    ' the collection selected by the editor's currently visible canvas.
+    Private ReadOnly Property OwningBulbs() As Illumination.BulbCollection
+        Get
+            If Backglass.currentData Is Nothing Then Return Nothing
+            Return If(IsDMDPictureBox, Backglass.currentData.DMDBulbs, Backglass.currentData.Bulbs)
+        End Get
+    End Property
+
+    Private ReadOnly Property OwningScores() As ReelAndLED.ScoreCollection
+        Get
+            If Backglass.currentData Is Nothing Then Return Nothing
+            Return If(IsDMDPictureBox, Backglass.currentData.DMDScores, Backglass.currentData.Scores)
+        End Get
+    End Property
+
     ' The normal editor uses one frame as a lightweight visual reference for a
     ' grouped picture animation. Actual animation preview has a separate
     ' step-driven renderer and therefore continues to display every frame at
     ' its proper time.
     Private Function IsPictureAnimationReferenceFrame(ByVal bulb As Illumination.BulbInfo) As Boolean
         Dim prefix As String = PictureAnimationPrefix(bulb)
-        If prefix.Length = 0 OrElse Backglass.currentBulbs Is Nothing Then Return True
+        Dim visualBulbs As Illumination.BulbCollection = OwningBulbs
+        If prefix.Length = 0 OrElse visualBulbs Is Nothing Then Return True
 
         Dim separator As Integer = bulb.Name.LastIndexOf("_"c)
         Dim currentFrame As Integer
         Integer.TryParse(bulb.Name.Substring(separator + 1), currentFrame)
         Dim lowestFrame As Integer = currentFrame
-        For Each candidate As Illumination.BulbInfo In Backglass.currentBulbs
+        For Each candidate As Illumination.BulbInfo In visualBulbs
             If candidate Is Nothing OrElse Not candidate.IsImageSnippit OrElse String.IsNullOrEmpty(candidate.Name) OrElse
                Not candidate.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) Then Continue For
             Dim candidateSeparator As Integer = candidate.Name.LastIndexOf("_"c)
@@ -294,9 +305,14 @@ Public Class B2SPictureBox
                 layerGraphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
                 layerGraphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
 
-                DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
                 Dim ordered As Generic.IList(Of Object) = OrderedVisualItems()
+                Dim belowRemaining As Integer = If(Backglass.currentData Is Nothing, 0, Backglass.currentData.CanvasLayerPositionFor(IsDMDPictureBox))
+                Dim canvasDrawn As Boolean = False
                 For Each item As Object In ordered
+                    If Not canvasDrawn AndAlso belowRemaining <= 0 Then
+                        DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
+                        canvasDrawn = True
+                    End If
                     If TypeOf item Is Illumination.BulbInfo Then
                         Dim bulb As Illumination.BulbInfo = DirectCast(item, Illumination.BulbInfo)
                         If Not IsDragPreviewBulb(bulb) Then DrawUnifiedBulbOrSnippetNative(layerGraphics, previewBase, bulb)
@@ -304,9 +320,10 @@ Public Class B2SPictureBox
                         Dim score As ReelAndLED.ScoreInfo = DirectCast(item, ReelAndLED.ScoreInfo)
                         If Not dragPreviewScoreImages.Any(Function(preview) Object.ReferenceEquals(preview.Score, score)) Then DrawScoreLayerNative(layerGraphics, score)
                     End If
+                    If Not canvasDrawn AndAlso belowRemaining > 0 Then belowRemaining -= 1
                 Next
+                If Not canvasDrawn Then DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
             End Using
-            If dragPreviewScores.Any(Function(score) score.BehindCanvas) Then CacheScoreDragCanvas()
             If dragPreviewScores.Count > 0 Then
             dragPreviewBase = New Bitmap(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height), PixelFormat.Format32bppArgb)
             Using displayGraphics As Graphics = Graphics.FromImage(dragPreviewBase)
@@ -324,7 +341,6 @@ Public Class B2SPictureBox
 
     Public Sub EndDragPreview(Optional ByVal invalidateCanvas As Boolean = True)
         dragPreviewActive = False
-        dragPreviewCanvasPixels = Nothing
         dragPreviewBulbs.Clear()
         dragPreviewScores.Clear()
         For Each preview As ScoreDragPreview In dragPreviewScoreImages
@@ -423,10 +439,6 @@ Public Class B2SPictureBox
                         graphics.DrawImage(bulb.Image, target, 0, 0, bulb.Image.Width, bulb.Image.Height, GraphicsUnit.Pixel, attributes)
                     End Using
                 Else
-                    ' Cached illumination contains artwork sampled at the old
-                    ' position. Never move/rotate that artwork with the handle.
-                    ' Use the same immediate circle for lamps and flashers; the
-                    ' compositor resamples the artwork after the drag finishes.
                     Using brush As New SolidBrush(Color.FromArgb(110, bulb.LightColor))
                         graphics.FillEllipse(brush, target)
                     End Using
@@ -446,6 +458,7 @@ Public Class B2SPictureBox
         Dim hash As Long = 216613626L
         hash = MixVisualHash(hash, bulb.ID)
         hash = MixVisualHash(hash, bulb.ZOrder)
+        hash = MixVisualHash(hash, bulb.LayerOrder)
         hash = MixVisualHash(hash, bulb.Location.X)
         hash = MixVisualHash(hash, bulb.Location.Y)
         hash = MixVisualHash(hash, bulb.Size.Width)
@@ -457,7 +470,11 @@ Public Class B2SPictureBox
         hash = MixVisualHash(hash, If(bulb.IsImageSnippit, 1, 0))
         hash = MixVisualHash(hash, If(bulb.Image Is Nothing, 0, bulb.Image.GetHashCode()))
         hash = MixVisualHash(hash, If(bulb.SnippitInfo Is Nothing, 100, bulb.SnippitInfo.Brightness))
-        hash = MixVisualHash(hash, If(bulb.SnippitInfo IsNot Nothing AndAlso bulb.SnippitInfo.BehindCanvas, 1, 0))
+        If bulb.SnippitInfo IsNot Nothing Then
+            hash = MixVisualHash(hash, bulb.SnippitInfo.MaskEdgeSoftness)
+            hash = MixVisualHash(hash, bulb.SnippitInfo.MaskOutwardDiffusion)
+            hash = MixVisualHash(hash, bulb.SnippitInfo.MaskShiftEdge)
+        End If
         hash = MixVisualHash(hash, bulb.Intensity)
         hash = MixVisualHash(hash, If(bulb.BlinkEnabled, 1, 0))
         hash = MixVisualHash(hash, bulb.BlinkInterval)
@@ -491,16 +508,28 @@ Public Class B2SPictureBox
         hash = MixVisualHash(hash, bulb.FlasherRadialSpikes)
         hash = MixVisualHash(hash, If(bulb.GlobalMaskLayerExplicit, 1, 0))
         hash = MixVisualHash(hash, If(bulb.InFrontOfGlobalMask, 1, 0))
-        hash = MixVisualHash(hash, If(bulb.LightBehindCanvas, 1, 0))
         hash = MixVisualHash(hash, If(String.IsNullOrEmpty(bulb.SelectionMaskData), 0, bulb.SelectionMaskData.GetHashCode()))
         hash = MixVisualHash(hash, If(String.IsNullOrEmpty(bulb.Text), 0, bulb.Text.GetHashCode()))
         hash = MixVisualHash(hash, If(String.IsNullOrEmpty(bulb.FontName), 0, bulb.FontName.GetHashCode()))
         hash = MixVisualHash(hash, CInt(bulb.FontSize * 100.0F))
         hash = MixVisualHash(hash, CInt(bulb.FontStyle))
         hash = MixVisualHash(hash, CInt(bulb.TextAlignment))
+        hash = MixVisualHash(hash, If(bulb.TextVertical, 1, 0))
+        hash = MixVisualHash(hash, CInt(Math.Round(bulb.TextBend * 1000.0F)))
+        hash = MixVisualHash(hash, CInt(Math.Round(bulb.TextPerspectiveDepth * 1000.0F)))
+        hash = MixVisualHash(hash, CInt(Math.Round(bulb.TextPerspectiveLeftScale * 1000.0F)))
+        hash = MixVisualHash(hash, CInt(Math.Round(bulb.TextPerspectiveRightScale * 1000.0F)))
         hash = MixVisualHash(hash, LayerManager.GetOpacity(bulb))
         hash = MixVisualHash(hash, If(LayerManager.IsVisible(bulb), 1, 0))
         hash = MixVisualHash(hash, If(bulb.ArtworkPixelLighting, 1, 0))
+        hash = MixVisualHash(hash, If(bulb.SeparateLightLayer, 1, 0))
+        hash = MixVisualHash(hash, If(bulb.DynamicFrontLighting, 1, 0))
+        hash = MixVisualHash(hash, If(bulb.DynamicFrontShowLight, 1, 0))
+        hash = MixVisualHash(hash, bulb.DynamicFrontTargetSnippetID)
+        hash = MixVisualHash(hash, If(bulb.DynamicFrontTargetSelectionDefined, 1, 0))
+        For Each targetID As Integer In bulb.DynamicFrontTargetSnippetIDs.OrderBy(Function(value) value)
+            hash = MixVisualHash(hash, targetID)
+        Next
         If Backglass.currentData IsNot Nothing Then
             hash = MixVisualHash(hash, If(Backglass.currentData.GlobalIlluminationMaskEnabled, 1, 0))
             hash = MixVisualHash(hash, If(Backglass.currentData.GlobalIlluminationMaskInverted, 1, 0))
@@ -518,20 +547,23 @@ Public Class B2SPictureBox
         hash = MixVisualHash(hash, If(ShowIllumination, 1, 0))
         hash = MixVisualHash(hash, If(IsExternalIlluminationImageIlluminated, 1, 0))
         hash = MixVisualHash(hash, If(String.IsNullOrEmpty(RomInfoFilter), 0, RomInfoFilter.GetHashCode()))
-        If Backglass.currentBulbs IsNot Nothing Then
-            hash = MixVisualHash(hash, Backglass.currentBulbs.Count)
-            For Each bulb As Illumination.BulbInfo In Backglass.currentBulbs
+        If Backglass.currentData IsNot Nothing Then hash = MixVisualHash(hash, Backglass.currentData.CanvasLayerPositionFor(IsDMDPictureBox))
+        Dim visualBulbs As Illumination.BulbCollection = OwningBulbs
+        If visualBulbs IsNot Nothing Then
+            hash = MixVisualHash(hash, visualBulbs.Count)
+            For Each bulb As Illumination.BulbInfo In visualBulbs
                 If bulb Is Nothing Then Continue For
                 hash = MixVisualHash(hash, CInt(BulbVisualSignature(bulb)))
             Next
         End If
-        If Backglass.currentScores IsNot Nothing Then
-            hash = MixVisualHash(hash, Backglass.currentScores.Count)
-            For Each score As ReelAndLED.ScoreInfo In Backglass.currentScores
+        Dim visualScores As ReelAndLED.ScoreCollection = OwningScores
+        If visualScores IsNot Nothing Then
+            hash = MixVisualHash(hash, visualScores.Count)
+            For Each score As ReelAndLED.ScoreInfo In visualScores
                 If score Is Nothing Then Continue For
                 hash = MixVisualHash(hash, score.ID)
                 hash = MixVisualHash(hash, score.ZOrder)
-                hash = MixVisualHash(hash, If(score.BehindCanvas, 1, 0))
+                hash = MixVisualHash(hash, score.LayerOrder)
                 hash = MixVisualHash(hash, score.Location.X)
                 hash = MixVisualHash(hash, score.Location.Y)
                 hash = MixVisualHash(hash, score.Size.Width)
@@ -547,10 +579,20 @@ Public Class B2SPictureBox
                 hash = MixVisualHash(hash, CInt(score.ReelIlluLocation))
                 hash = MixVisualHash(hash, score.ReelIlluIntensity)
                 hash = MixVisualHash(hash, If(score.Reel3DEnabled, 1, 0))
+                hash = MixVisualHash(hash, If(score.DigitsOnly, 1, 0))
+                hash = MixVisualHash(hash, score.DigitsColor.ToArgb())
                 hash = MixVisualHash(hash, score.Reel3DBrightness)
                 hash = MixVisualHash(hash, score.Reel3DTemperature)
                 hash = MixVisualHash(hash, score.Reel3DDepth)
                 hash = MixVisualHash(hash, score.Reel3DGlass)
+                hash = MixVisualHash(hash, score.Reel3DStyle)
+                hash = MixVisualHash(hash, score.Reel3DCurve)
+                hash = MixVisualHash(hash, score.Reel3DGlassStyle)
+                hash = MixVisualHash(hash, score.Reel3DShadow)
+                hash = MixVisualHash(hash, If(score.Reel3DDividers, score.Reel3DDividerWidth, 0))
+                If score.BehindGlass IsNot Nothing Then
+                    hash = MixVisualHash(hash, (score.BehindGlass.ReelKey() & "|" & score.BehindGlass.OverlayKey()).GetHashCode())
+                End If
                 hash = MixVisualHash(hash, CInt(score.DisplayState))
                 hash = MixVisualHash(hash, If(LayerManager.IsVisible(score), 1, 0))
             Next
@@ -568,29 +610,28 @@ Public Class B2SPictureBox
 
 
     Private Function OrderedVisualItems() As Generic.IList(Of Object)
+        If Backglass.currentData IsNot Nothing Then Backglass.currentData.EnsureUnifiedLayerDeck()
         Dim items As New Generic.List(Of Object)()
-        If Backglass.currentBulbs IsNot Nothing Then
-            For Each bulb As Illumination.BulbInfo In Backglass.currentBulbs
+        Dim visualBulbs As Illumination.BulbCollection = OwningBulbs
+        Dim visualScores As ReelAndLED.ScoreCollection = OwningScores
+        If visualBulbs IsNot Nothing Then
+            For Each bulb As Illumination.BulbInfo In visualBulbs
                 items.Add(bulb)
             Next
         End If
-        If Backglass.currentScores IsNot Nothing Then
-            For Each score As ReelAndLED.ScoreInfo In Backglass.currentScores
+        If visualScores IsNot Nothing Then
+            For Each score As ReelAndLED.ScoreInfo In visualScores
                 items.Add(score)
             Next
         End If
         items.Sort(Function(left As Object, right As Object)
-                       Dim leftZ As Integer = If(TypeOf left Is Illumination.BulbInfo, DirectCast(left, Illumination.BulbInfo).ZOrder, DirectCast(left, ReelAndLED.ScoreInfo).ZOrder)
-                       Dim rightZ As Integer = If(TypeOf right Is Illumination.BulbInfo, DirectCast(right, Illumination.BulbInfo).ZOrder, DirectCast(right, ReelAndLED.ScoreInfo).ZOrder)
-                       Dim result As Integer = leftZ.CompareTo(rightZ)
-                       If result <> 0 Then Return result
-                       If TypeOf left Is Illumination.BulbInfo AndAlso TypeOf right Is Illumination.BulbInfo Then
-                           Return Backglass.currentBulbs.IndexOf(DirectCast(right, Illumination.BulbInfo)).CompareTo(Backglass.currentBulbs.IndexOf(DirectCast(left, Illumination.BulbInfo)))
-                       End If
-                       If TypeOf left Is ReelAndLED.ScoreInfo AndAlso TypeOf right Is ReelAndLED.ScoreInfo Then
-                           Return Backglass.currentScores.IndexOf(DirectCast(right, ReelAndLED.ScoreInfo)).CompareTo(Backglass.currentScores.IndexOf(DirectCast(left, ReelAndLED.ScoreInfo)))
-                       End If
-                       Return If(TypeOf left Is Illumination.BulbInfo, -1, 1)
+                       Dim leftOrder As Integer = If(TypeOf left Is Illumination.BulbInfo,
+                                                     DirectCast(left, Illumination.BulbInfo).LayerOrder,
+                                                     DirectCast(left, ReelAndLED.ScoreInfo).LayerOrder)
+                       Dim rightOrder As Integer = If(TypeOf right Is Illumination.BulbInfo,
+                                                      DirectCast(right, Illumination.BulbInfo).LayerOrder,
+                                                      DirectCast(right, ReelAndLED.ScoreInfo).LayerOrder)
+                       Return rightOrder.CompareTo(leftOrder)
                    End Function)
         Return items
     End Function
@@ -899,8 +940,24 @@ Public Class B2SPictureBox
                                 ' maybe render text
                                 If Not ShowIllumination AndAlso Not String.IsNullOrEmpty(.Text) Then
                                     font = New Font(.FontName, CSng(.FontSize * factor), .FontStyle)
-                                    Dim horizontal As TextFormatFlags = If(.TextAlignment = Illumination.eTextAlignment.Left, TextFormatFlags.Left, If(.TextAlignment = Illumination.eTextAlignment.Right, TextFormatFlags.Right, TextFormatFlags.HorizontalCenter))
-                                    TextRenderer.DrawText(pe.Graphics, .Text, font, rect, framecolor, TextFormatFlags.VerticalCenter Or horizontal Or TextFormatFlags.NoPrefix)
+                                    Dim shape As Illumination.TextShapeInfo = .TextShape()
+                                    ' TextRenderer ignores the rotation set for a turned frame, so
+                                    ' turned (or shaped) text is drawn as a GDI+ outline instead.
+                                    If shape.IsFlat AndAlso lightFrameState Is Nothing Then
+                                        Dim horizontal As TextFormatFlags = If(.TextAlignment = Illumination.eTextAlignment.Left, TextFormatFlags.Left, If(.TextAlignment = Illumination.eTextAlignment.Right, TextFormatFlags.Right, TextFormatFlags.HorizontalCenter))
+                                        TextRenderer.DrawText(pe.Graphics, .DrawnText(), font, rect, framecolor, TextFormatFlags.VerticalCenter Or horizontal Or TextFormatFlags.NoPrefix)
+                                    Else
+                                        ' Same bent/perspective outline the exported light image uses.
+                                        Dim textState As Drawing2D.GraphicsState = pe.Graphics.Save()
+                                        pe.Graphics.TranslateTransform(rect.X, rect.Y)
+                                        pe.Graphics.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
+                                        Using shaped As Drawing2D.GraphicsPath = Illumination.Create.CreateShapedTextPath(pe.Graphics, .DrawnText(), font, .TextAlignment, New Rectangle(0, 0, rect.Width, rect.Height), shape)
+                                            Using textBrush As New SolidBrush(framecolor)
+                                                pe.Graphics.FillPath(textBrush, shaped)
+                                            End Using
+                                        End Using
+                                        pe.Graphics.Restore(textState)
+                                    End If
                                     font.Dispose()
                                 End If
                                 If lightFrameState IsNot Nothing Then pe.Graphics.Restore(lightFrameState)
@@ -940,6 +997,25 @@ Public Class B2SPictureBox
                     pe.Graphics.DrawEllipse(rotationPen, handleX - 7, handleY - 7, 14, 14)
                 End Using
             End If
+            ' Text shape handles, the same as a score window: corner dots for
+            ' the height at each end, the center dot for depth, plus a bend dot.
+            If selectedLight IsNot Nothing AndAlso Mouse.SelectedItems.Count = 1 AndAlso IsShapeableText(selectedLight) AndAlso
+               Not Mouse.IsLightRotationActive Then
+                Dim shapeHandles As PointF() = TextShapeHandlePoints(selectedLight, CSng(factor))
+                pe.Graphics.DrawPolygon(Pens.DeepSkyBlue, New PointF() {shapeHandles(0), shapeHandles(1), shapeHandles(2), shapeHandles(3)})
+                pe.Graphics.FillEllipse(Brushes.White, shapeHandles(0).X - 6, shapeHandles(0).Y - 6, 12, 12)
+                pe.Graphics.DrawEllipse(Pens.LimeGreen, shapeHandles(0).X - 6, shapeHandles(0).Y - 6, 12, 12)
+                pe.Graphics.DrawLine(Pens.LimeGreen, shapeHandles(0).X, shapeHandles(0).Y - 3, shapeHandles(0).X, shapeHandles(0).Y + 3)
+                pe.Graphics.FillEllipse(Brushes.White, shapeHandles(1).X - 6, shapeHandles(1).Y - 6, 12, 12)
+                pe.Graphics.DrawEllipse(Pens.DeepSkyBlue, shapeHandles(1).X - 6, shapeHandles(1).Y - 6, 12, 12)
+                pe.Graphics.DrawLine(Pens.DeepSkyBlue, shapeHandles(1).X, shapeHandles(1).Y - 3, shapeHandles(1).X, shapeHandles(1).Y + 3)
+                pe.Graphics.FillEllipse(Brushes.White, shapeHandles(4).X - 7, shapeHandles(4).Y - 7, 14, 14)
+                pe.Graphics.DrawEllipse(Pens.DeepSkyBlue, shapeHandles(4).X - 7, shapeHandles(4).Y - 7, 14, 14)
+                pe.Graphics.DrawLine(Pens.DeepSkyBlue, shapeHandles(4).X - 4, shapeHandles(4).Y, shapeHandles(4).X + 4, shapeHandles(4).Y)
+                pe.Graphics.FillEllipse(Brushes.White, shapeHandles(5).X - 6, shapeHandles(5).Y - 6, 12, 12)
+                pe.Graphics.DrawEllipse(Pens.Orange, shapeHandles(5).X - 6, shapeHandles(5).Y - 6, 12, 12)
+                pe.Graphics.DrawArc(Pens.Orange, shapeHandles(5).X - 4, shapeHandles(5).Y - 2, 8, 6, 200, 140)
+            End If
             pendashed.Dispose()
             pen.Dispose()
         End If
@@ -965,35 +1041,6 @@ Public Class B2SPictureBox
                     pe.Graphics.RotateTransform(.RotationAngle)
                     pe.Graphics.TranslateTransform(-scoreCenterX, -scoreCenterY)
                     ' draw images for score reels
-                    If False AndAlso .Digits > 0 Then
-                        If .IsSingleReelSizeDirty OrElse .SingleReelFactor <> factor Then
-                            Dim width As Single = ((rect.Width - .Spacing * factor / 2 * (.Digits - 1)) / .Digits)
-                            Do While width * .Digits > rect.Width - 1
-                                width -= 1
-                            Loop
-                            Dim height As Integer = rect.Height - 1
-                            If .PerfectScaleWidthFix Then
-                                height = CInt(My.Resources.LED_0.Height / My.Resources.LED_0.Width * width)
-                                .Size.Height = CInt(height / factor) + 1
-                                .PerfectScaleWidthFix = False
-                                Me.Invalidate()
-                            End If
-                            .SingleReelSize = New SizeF(width, height)
-                            .IsSingleReelSizeDirty = False
-                            .SingleReelFactor = factor
-                        End If
-                        Dim x As Single = rect.X + 1
-                        Dim y As Integer = rect.Y + 1
-                        Dim newsize As Size = New Size(.SingleReelSize.Width, .SingleReelSize.Height)
-                        Dim image As Image = ResizeScoreReel(GetReelImage(.ReelType, .ReelColor, Backglass.currentData.UseDream7LEDs, Backglass.currentData.D7Thickness, Backglass.currentData.D7Shear, Backglass.currentData.D7Glow, newsize), newsize, Backglass.currentScores(index))
-                        If image IsNot Nothing Then
-                            For i As Integer = 1 To .Digits
-                                pe.Graphics.DrawImage(image, New Point(x, y))
-                                x += .SingleReelSize.Width + .Spacing * factor / 2
-                            Next
-                            image.Dispose()
-                        End If
-                    End If
                     ' draw marker frame
                     If ShowScoreFrames Then
                         pe.Graphics.DrawRectangle(pen, rect)
@@ -1192,15 +1239,22 @@ Public Class B2SPictureBox
                     layerGraphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
                     layerGraphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
 
-                    DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
                     Dim ordered As Generic.IList(Of Object) = OrderedVisualItems()
+                    Dim belowRemaining As Integer = If(Backglass.currentData Is Nothing, 0, Backglass.currentData.CanvasLayerPositionFor(IsDMDPictureBox))
+                    Dim canvasDrawn As Boolean = False
                     For Each item As Object In ordered
+                        If Not canvasDrawn AndAlso belowRemaining <= 0 Then
+                            DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
+                            canvasDrawn = True
+                        End If
                         If TypeOf item Is Illumination.BulbInfo Then
                             DrawUnifiedBulbOrSnippetNative(layerGraphics, nextComposite, DirectCast(item, Illumination.BulbInfo))
                         ElseIf TypeOf item Is ReelAndLED.ScoreInfo Then
                             DrawScoreLayerNative(layerGraphics, DirectCast(item, ReelAndLED.ScoreInfo))
                         End If
+                        If Not canvasDrawn AndAlso belowRemaining > 0 Then belowRemaining -= 1
                     Next
+                    If Not canvasDrawn Then DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
                 End Using
                 unifiedCompositeCache = nextComposite
                 unifiedCompositeSignature = signature
@@ -1232,14 +1286,16 @@ Public Class B2SPictureBox
     ' Nothing means the original canvas-only path is sufficient.
     Friend Function CreateLightArtworkBackdrop(ByVal target As Illumination.BulbInfo,
                                                 ByVal background As Image) As Bitmap
-        If target Is Nothing OrElse background Is Nothing OrElse target.LightBehindCanvas OrElse
+        If target Is Nothing OrElse background Is Nothing OrElse
            Not target.UsesArtworkPixelRenderer Then Return Nothing
+        Dim targetBelowCanvas As Boolean = IsBulbBelowCanvas(target)
         Dim lower As New Generic.List(Of Illumination.BulbInfo)()
         For Each item As Object In OrderedVisualItems()
             If Object.ReferenceEquals(item, target) Then Exit For
             Dim snippet As Illumination.BulbInfo = TryCast(item, Illumination.BulbInfo)
             If snippet IsNot Nothing AndAlso snippet.IsImageSnippit AndAlso snippet.Image IsNot Nothing AndAlso
-               LayerManager.IsVisible(snippet) Then lower.Add(snippet)
+               Not snippet.SnippitInfo.PhysicsBall AndAlso LayerManager.IsVisible(snippet) AndAlso
+               IsBulbBelowCanvas(snippet) = targetBelowCanvas Then lower.Add(snippet)
         Next
         If lower.Count = 0 Then Return Nothing
         Dim result As New Bitmap(background)
@@ -1262,26 +1318,38 @@ Public Class B2SPictureBox
     ' light.  Lights.DrawImages uses this key to share one native canvas during
     ' a render pass instead of cloning the full backglass once per light.
     Friend Function LightArtworkBackdropKey(ByVal target As Illumination.BulbInfo) As String
-        If target Is Nothing OrElse target.LightBehindCanvas OrElse
-           Not target.UsesArtworkPixelRenderer Then Return String.Empty
+        If target Is Nothing OrElse Not target.UsesArtworkPixelRenderer Then Return String.Empty
 
         Dim key As New Text.StringBuilder()
+        Dim targetBelowCanvas As Boolean = IsBulbBelowCanvas(target)
         For Each item As Object In OrderedVisualItems()
             If Object.ReferenceEquals(item, target) Then Exit For
             Dim snippet As Illumination.BulbInfo = TryCast(item, Illumination.BulbInfo)
             If snippet IsNot Nothing AndAlso snippet.IsImageSnippit AndAlso snippet.Image IsNot Nothing AndAlso
-               LayerManager.IsVisible(snippet) AndAlso IsPictureAnimationReferenceFrame(snippet) Then
+               Not snippet.SnippitInfo.PhysicsBall AndAlso LayerManager.IsVisible(snippet) AndAlso
+               IsBulbBelowCanvas(snippet) = targetBelowCanvas AndAlso IsPictureAnimationReferenceFrame(snippet) Then
                 key.Append(snippet.ID).Append(":"c)
             End If
         Next
         Return key.ToString()
     End Function
 
+    Private Function IsBulbBelowCanvas(ByVal bulb As Illumination.BulbInfo) As Boolean
+        If bulb Is Nothing OrElse Backglass.currentData Is Nothing OrElse
+           (bulb.ParentForm <> eParentForm.Backglass AndAlso bulb.ParentForm <> eParentForm.DMD) Then Return False
+
+        Backglass.currentData.EnsureUnifiedLayerDeck()
+        Dim visualCount As Integer = If(OwningBulbs Is Nothing, 0, OwningBulbs.Count) + If(OwningScores Is Nothing, 0, OwningScores.Count)
+        Dim firstBelow As Integer = visualCount - Backglass.currentData.CanvasLayerPositionFor(bulb.ParentForm = eParentForm.DMD)
+        Return bulb.LayerOrder >= Math.Max(0, firstBelow)
+    End Function
+
     ' Group-aware version used by Light Settings.  The off image excludes every
     ' selected lamp and the on image forces every selected lamp through the same
     ' native compositor used by the designer canvas.
     Public Function CreateLayeredPreviewImageForBulbs(ByVal excludedBulbs As Generic.IEnumerable(Of Illumination.BulbInfo),
-                                                       ByVal forceVisibleBulbs As Generic.IEnumerable(Of Illumination.BulbInfo)) As Bitmap
+                                                       ByVal forceVisibleBulbs As Generic.IEnumerable(Of Illumination.BulbInfo),
+                                                       Optional ByVal ignoreCurrentFilter As Boolean = False) As Bitmap
         If Me.Image Is Nothing Then Return Nothing
 
         Dim nativeWidth As Integer = Me.Image.Width
@@ -1309,16 +1377,22 @@ Public Class B2SPictureBox
                 layerGraphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
                 layerGraphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
 
-                DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
-                For Each item As Object In OrderedVisualItems()
-                    If TypeOf item Is Illumination.BulbInfo Then
-                        Dim itemBulb As Illumination.BulbInfo = DirectCast(item, Illumination.BulbInfo)
-                        If excluded.Contains(itemBulb) Then Continue For
-                        DrawUnifiedBulbOrSnippetNative(layerGraphics, result, itemBulb, forced.Contains(itemBulb))
-                    ElseIf TypeOf item Is ReelAndLED.ScoreInfo Then
-                        DrawScoreLayerNative(layerGraphics, DirectCast(item, ReelAndLED.ScoreInfo))
+                Dim orderedItems As Object() = OrderedVisualItems().ToArray()
+                Dim belowCount As Integer = If(Backglass.currentData Is Nothing, 0, Backglass.currentData.CanvasLayerPositionFor(IsDMDPictureBox))
+                Dim belowItems As New Generic.List(Of Object)()
+                Dim frontItems As New Generic.List(Of Object)()
+                For Each item As Object In orderedItems
+                    If belowCount > 0 Then
+                        belowItems.Add(item)
+                        belowCount -= 1
+                    Else
+                        frontItems.Add(item)
                     End If
                 Next
+
+                DrawPreviewDeckSegment(layerGraphics, result, belowItems, excluded, forced, ignoreCurrentFilter)
+                DrawMainBackglassLayer(layerGraphics, New Rectangle(0, 0, nativeWidth, nativeHeight))
+                DrawPreviewDeckSegment(layerGraphics, result, frontItems, excluded, forced, ignoreCurrentFilter)
             End Using
             Return result
         Catch
@@ -1326,6 +1400,34 @@ Public Class B2SPictureBox
             Return Nothing
         End Try
     End Function
+
+    Private Sub DrawPreviewDeckSegment(ByVal graphics As Graphics,
+                                       ByVal composite As Bitmap,
+                                       ByVal items As Generic.IEnumerable(Of Object),
+                                       ByVal excluded As Generic.HashSet(Of Illumination.BulbInfo),
+                                       ByVal forced As Generic.HashSet(Of Illumination.BulbInfo),
+                                       ByVal ignoreCurrentFilter As Boolean)
+        ' Each side of the canvas uses the exact normal front-light two-pass
+        ' renderer. The canvas is only the fixed card between the two segments.
+        For Each item As Object In items
+            Dim previewLight As Illumination.BulbInfo = TryCast(item, Illumination.BulbInfo)
+            If previewLight Is Nothing OrElse excluded.Contains(previewLight) OrElse
+               Not previewLight.DynamicFrontLighting OrElse Not previewLight.DynamicFrontShowLight OrElse
+               previewLight.SeparateLightLayer OrElse
+               Not PreviewBulbIsDrawable(previewLight, forced.Contains(previewLight), ignoreCurrentFilter) Then Continue For
+            DrawBulbLayerOnCurrentComposite(graphics, composite, previewLight)
+        Next
+
+        For Each item As Object In items
+            If TypeOf item Is Illumination.BulbInfo Then
+                Dim itemBulb As Illumination.BulbInfo = DirectCast(item, Illumination.BulbInfo)
+                If excluded.Contains(itemBulb) Then Continue For
+                DrawUnifiedBulbOrSnippetNative(graphics, composite, itemBulb, forced.Contains(itemBulb), ignoreCurrentFilter)
+            ElseIf TypeOf item Is ReelAndLED.ScoreInfo Then
+                DrawScoreLayerNative(graphics, DirectCast(item, ReelAndLED.ScoreInfo))
+            End If
+        Next
+    End Sub
 
     Friend Function ScorePerspectivePoints(ByVal score As ReelAndLED.ScoreInfo, ByVal scale As Single) As PointF()
         Dim centerX As Single = (score.Location.X + score.Size.Width / 2.0F) * scale
@@ -1350,6 +1452,36 @@ Public Class B2SPictureBox
 
         If Math.Abs(score.RotationAngle) > 0.001F Then
             Dim radians As Double = score.RotationAngle * Math.PI / 180.0
+            For i As Integer = 0 To points.Length - 1
+                Dim dx As Double = points(i).X - centerX
+                Dim dy As Double = points(i).Y - centerY
+                points(i) = New PointF(CSng(centerX + dx * Math.Cos(radians) - dy * Math.Sin(radians)),
+                                       CSng(centerY + dx * Math.Sin(radians) + dy * Math.Cos(radians)))
+            Next
+        End If
+        Return points
+    End Function
+
+    ' True for a single plain text box: the only object with text-shape handles.
+    Friend Shared Function IsShapeableText(ByVal bulb As Illumination.BulbInfo) As Boolean
+        Return bulb IsNot Nothing AndAlso Not bulb.IsImageSnippit AndAlso Not String.IsNullOrEmpty(bulb.Text)
+    End Function
+
+    ' Screen positions of a text box's shape handles: 0-3 the perspective
+    ' outline (top-left, top-right, bottom-right, bottom-left), 4 the depth
+    ' handle in the center, 5 the bend handle (bottom middle, moves with bend).
+    ' Turned with the text box's rotation, like its light image.
+    Friend Function TextShapeHandlePoints(ByVal bulb As Illumination.BulbInfo, ByVal scale As Single) As PointF()
+        Dim box As New RectangleF(bulb.Location.X * scale, bulb.Location.Y * scale, bulb.Size.Width * scale, bulb.Size.Height * scale)
+        Dim shape As Illumination.TextShapeInfo = bulb.TextShape()
+        Dim corners As PointF() = shape.Corners(box)
+        Dim centerX As Single = box.X + box.Width / 2.0F
+        Dim centerY As Single = box.Y + box.Height / 2.0F
+        Dim points As PointF() = {corners(0), corners(1), corners(2), corners(3),
+                                  New PointF(centerX, centerY),
+                                  New PointF(centerX, box.Bottom - shape.Bend * box.Height)}
+        If Math.Abs(bulb.LightRotationAngle) > 0.001F Then
+            Dim radians As Double = bulb.LightRotationAngle * Math.PI / 180.0
             For i As Integer = 0 To points.Length - 1
                 Dim dx As Double = points(i).X - centerX
                 Dim dy As Double = points(i).Y - centerY
@@ -1453,16 +1585,19 @@ Public Class B2SPictureBox
 
     Private Sub DrawPerspectiveBitmap(ByVal graphics As Graphics, ByVal bitmap As Bitmap, ByVal quad As PointF())
         If graphics Is Nothing OrElse bitmap Is Nothing OrElse quad Is Nothing OrElse quad.Length <> 4 Then Return
+        ' A flat or rotated rectangle is one affine image draw in both the live
+        ' drag preview and the completed canvas. Reserve the strip renderer for
+        ' a true perspective trapezoid so releasing the mouse cannot change the
+        ' reel's proportions.
+        If Math.Abs(quad(0).X + quad(2).X - quad(1).X - quad(3).X) < 0.01F AndAlso
+           Math.Abs(quad(0).Y + quad(2).Y - quad(1).Y - quad(3).Y) < 0.01F Then
+            graphics.DrawImage(bitmap, New PointF() {quad(0), quad(1), quad(3)},
+                               New RectangleF(0, 0, bitmap.Width, bitmap.Height), GraphicsUnit.Pixel)
+            Return
+        End If
+
         Dim strips As Integer = Math.Max(24, Math.Min(160, bitmap.Width))
         If dragPreviewActive AndAlso dragPreviewScores.Count > 0 Then
-            ' A flat/rotated rectangle is one affine image draw. Reserve the
-            ' perspective strips for an actual trapezoid during mouse movement.
-            If Math.Abs(quad(0).X + quad(2).X - quad(1).X - quad(3).X) < 0.01F AndAlso
-               Math.Abs(quad(0).Y + quad(2).Y - quad(1).Y - quad(3).Y) < 0.01F Then
-                graphics.DrawImage(bitmap, New PointF() {quad(0), quad(1), quad(3)},
-                                   New RectangleF(0, 0, bitmap.Width, bitmap.Height), GraphicsUnit.Pixel)
-                Return
-            End If
             strips = 24
         End If
         Dim oldMode As Drawing2D.InterpolationMode = graphics.InterpolationMode
@@ -1483,6 +1618,123 @@ Public Class B2SPictureBox
             graphics.InterpolationMode = oldMode
         End Try
     End Sub
+
+    ' Realistic 3D reel style: the preview number (0) on its drum with 1 above
+    ' and 9 below, lit like the exported reel images. Nothing = draw Classic.
+    Private Function CreateRealisticReelDigit(ByVal score As ReelAndLED.ScoreInfo, ByVal size As Size) As Bitmap
+        If score Is Nothing OrElse Not score.Reel3DShown OrElse
+           (score.Reel3DStyle <> ReelRealistic.StyleRealistic AndAlso score.Reel3DStyle <> ReelBehindGlass.Style) Then Return Nothing
+        Dim images As Image() = CreateReelNumberSet(score, Function(image, intensity, location) Lights.DrawIlluminatedReelImage(image, intensity, location), {8, 9, 0, 1, 2})
+        If images Is Nothing Then Return Nothing
+        Try
+            Return RenderRealisticReelDigit(score, images, size, 0, 0.0)
+        Finally
+            DisposeReelNumberSet(images)
+        End Try
+    End Function
+
+    ' The numbers 0 to 9 of the score's reel set (only those asked for), lit
+    ' like the exported reel images. Nothing when the set has no separate
+    ' numbers or no 0. Dispose with DisposeReelNumberSet.
+    Friend Shared Function CreateReelNumberSet(ByVal score As ReelAndLED.ScoreInfo,
+                                               ByVal illuminate As Func(Of Image, Integer, eReelIlluminationLocation, Image),
+                                               Optional ByVal digits As Integer() = Nothing) As Image()
+        If score Is Nothing OrElse illuminate Is Nothing Then Return Nothing
+        If digits Is Nothing Then digits = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+        Dim images(9) As Image
+        For Each digit As Integer In digits
+            Dim raw As Image = GetReelDigitImage(score.ReelType, digit)
+            If raw Is Nothing Then Continue For
+            images(digit) = New Bitmap(raw)
+            If score.ReelIlluLocation <> eReelIlluminationLocation.Off AndAlso score.ReelIlluIntensity > 0 Then
+                Dim illuminated As Image = illuminate(images(digit), score.ReelIlluIntensity, score.ReelIlluLocation)
+                If illuminated IsNot Nothing AndAlso Not Object.ReferenceEquals(illuminated, images(digit)) Then
+                    images(digit).Dispose()
+                    images(digit) = illuminated
+                End If
+            End If
+        Next
+        If images(0) Is Nothing Then
+            DisposeReelNumberSet(images)
+            Return Nothing
+        End If
+        Return images
+    End Function
+
+    Friend Shared Sub DisposeReelNumberSet(ByVal images As Image())
+        If images Is Nothing Then Return
+        For Each image As Image In images
+            If image IsNot Nothing Then image.Dispose()
+        Next
+    End Sub
+
+    ' One Realistic reel showing digit, turned roll (-1 to 1) toward the next
+    ' number, exactly as the Server and plugin draw it.
+    Friend Shared Function RenderRealisticReelDigit(ByVal score As ReelAndLED.ScoreInfo, ByVal numberSet As Image(),
+                                                    ByVal size As Size, ByVal digit As Integer, ByVal roll As Double) As Bitmap
+        If numberSet Is Nothing OrElse digit < 0 OrElse digit > 9 OrElse numberSet(digit) Is Nothing Then Return Nothing
+        Dim numbers(4) As Image
+        For offset As Integer = -2 To 2
+            numbers(offset + 2) = numberSet((digit + offset + 10) Mod 10)
+        Next
+        Dim glass As ReelBehindGlass.Settings = If(score.BehindGlass, ReelBehindGlass.Settings.Neutral())
+        If score.Reel3DStyle = ReelBehindGlass.Style Then
+            ' Behind glass: the Reel Glass Lab drawing, as the Server draws it,
+            ' with the reel's Backlight brightness and Colour temperature too.
+            Dim behind As Bitmap = ReelBehindGlass.RenderReel(numbers, size, BehindGlassNumberWidth(score, size), glass, roll, True,
+                                                               Math.Max(0, Math.Min(400, score.Reel3DBrightness)) / 100.0)
+            ReelAndLED.Reel3DEffect.GradeTemperature(behind, score.Reel3DTemperature)
+            Return behind
+        End If
+        Dim realistic As Bitmap = ReelAndLED.Reel3DEffect.RenderRealisticReel(numbers, size,
+                                                                            KeepDigitAspect(score), If(KeepDigitAspect(score), score.ReelDigitWidth, 0),
+                                                                            score.Reel3DBrightness, score.Reel3DTemperature, score.Reel3DDepth,
+                                                                            score.Reel3DCurve, score.Reel3DShadow, roll, NumberScale(glass))
+        ReelBehindGlass.FinishReel(realistic, glass)
+        Return realistic
+    End Function
+
+    ' Classic 3D reel: the original look, then the reel glass settings
+    ' (brightness, warmth, softness), exactly as the Server draws it.
+    Friend Shared Function RenderClassicReel(ByVal score As ReelAndLED.ScoreInfo, ByVal reelImage As Image) As Bitmap
+        Dim enhanced As Bitmap = ReelAndLED.Reel3DEffect.RenderReel(reelImage, score.Reel3DBrightness, score.Reel3DTemperature, score.Reel3DDepth)
+        ReelBehindGlass.FinishReel(enhanced, score.BehindGlass)
+        Return enhanced
+    End Function
+
+    ' Number size for the Realistic drum (100 % = unchanged).
+    Friend Shared Function NumberScale(ByVal glass As ReelBehindGlass.Settings) As Double
+        If glass Is Nothing Then Return 1.0
+        Return Math.Max(50, Math.Min(150, glass.NumberSize)) / 100.0
+    End Function
+
+    ' Behind glass: the number's width before Number size, as in the lab and
+    ' the Server: the score's digit width, or 0.56 of the reel height.
+    Friend Shared Function BehindGlassNumberWidth(ByVal score As ReelAndLED.ScoreInfo, ByVal size As Size) As Double
+        If KeepDigitAspect(score) AndAlso score.ReelDigitWidth > 0 Then Return score.ReelDigitWidth
+        Return CInt(size.Height * 0.56)
+    End Function
+
+    ' The window drawn over the reels, the same for every reel style: the
+    ' original inset shadow and glass, then the reel glass window (shadow,
+    ' set back and room reflection) when it is in use.
+    Friend Shared Sub DrawScoreWindowOverlay(ByVal graphics As Graphics, ByVal window As Rectangle, ByVal score As ReelAndLED.ScoreInfo)
+        ReelAndLED.Reel3DEffect.DrawWindowOverlay(graphics, window, score.Reel3DDepth, score.Reel3DGlass, score.Reel3DGlassStyle)
+        If score.BehindGlass IsNot Nothing AndAlso Not score.BehindGlass.OverlayIsNeutral() Then
+            ReelBehindGlass.DrawOverlay(graphics, window, score.BehindGlass)
+        End If
+    End Sub
+
+    ' Digits only reel: the reel picture's white paper becomes see-through
+    ' (ReelImageSizing.SeeThroughDigit, as the Server and plugin draw it).
+    ' Returns the new picture and disposes the old one; otherwise unchanged.
+    Friend Shared Function SeeThroughIfDigitsOnly(ByVal score As ReelAndLED.ScoreInfo, ByVal reelImage As Image) As Image
+        If score Is Nothing OrElse Not score.DigitsOnly OrElse reelImage Is Nothing Then Return reelImage
+        Dim seeThrough As Bitmap = ReelImageSizing.SeeThroughDigit(reelImage, score.DigitsColor)
+        If seeThrough Is Nothing Then Return reelImage
+        reelImage.Dispose()
+        Return seeThrough
+    End Function
 
     Private Function CreateScoreContentBitmap(ByVal score As ReelAndLED.ScoreInfo,
                                               ByRef glassOverlay As Bitmap) As Bitmap
@@ -1509,16 +1761,15 @@ Public Class B2SPictureBox
                     reelImage = illuminated
                 End If
             End If
-            If score.Reel3DEnabled Then
-                Dim enhanced As Bitmap = ReelAndLED.Reel3DEffect.RenderReel(reelImage,
-                                                                           score.Reel3DBrightness,
-                                                                           score.Reel3DTemperature,
-                                                                           score.Reel3DDepth)
+            If score.Reel3DShown Then
+                Dim enhanced As Bitmap = CreateRealisticReelDigit(score, newSize)
+                If enhanced Is Nothing Then enhanced = RenderClassicReel(score, reelImage)
                 If enhanced IsNot Nothing Then
                     reelImage.Dispose()
                     reelImage = enhanced
                 End If
             End If
+            reelImage = SeeThroughIfDigitsOnly(score, reelImage)
             scoreBitmap = New Bitmap(Math.Max(2, rect.Width), Math.Max(2, rect.Height), Imaging.PixelFormat.Format32bppArgb)
             Using sg As Graphics = Graphics.FromImage(scoreBitmap)
                 sg.Clear(Color.Transparent)
@@ -1529,14 +1780,12 @@ Public Class B2SPictureBox
                     x += width + score.Spacing / 2.0F
                 Next
             End Using
-            If score.Reel3DEnabled Then
+            If score.Reel3DShown Then
                 glassOverlay = New Bitmap(scoreBitmap.Width, scoreBitmap.Height, Imaging.PixelFormat.Format32bppArgb)
                 Using overlayGraphics As Graphics = Graphics.FromImage(glassOverlay)
                     overlayGraphics.Clear(Color.Transparent)
-                    ReelAndLED.Reel3DEffect.DrawWindowOverlay(overlayGraphics,
-                                                             New Rectangle(0, 0, glassOverlay.Width, glassOverlay.Height),
-                                                             score.Reel3DDepth,
-                                                             score.Reel3DGlass)
+                    DrawScoreDividers(overlayGraphics, New Rectangle(0, 0, glassOverlay.Width, glassOverlay.Height), score, width)
+                    DrawScoreWindowOverlay(overlayGraphics, New Rectangle(0, 0, glassOverlay.Width, glassOverlay.Height), score)
                 End Using
             End If
             Return scoreBitmap
@@ -1552,48 +1801,20 @@ Public Class B2SPictureBox
         End Try
     End Function
 
-    Private Sub CacheScoreDragCanvas()
-        Using canvas As New Bitmap(Me.Image.Width, Me.Image.Height, PixelFormat.Format32bppArgb)
-            Using canvasGraphics As Graphics = Graphics.FromImage(canvas)
-                canvasGraphics.CompositingMode = Drawing2D.CompositingMode.SourceCopy
-                canvasGraphics.DrawImageUnscaled(Me.Image, 0, 0)
-            End Using
-            dragPreviewCanvasSize = canvas.Size
-            Dim data As BitmapData = canvas.LockBits(New Rectangle(Point.Empty, canvas.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb)
-            Try
-                dragPreviewCanvasPixels = New Byte(canvas.Width * canvas.Height * 4 - 1) {}
-                For y As Integer = 0 To canvas.Height - 1
-                    Runtime.InteropServices.Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), dragPreviewCanvasPixels, y * canvas.Width * 4, canvas.Width * 4)
-                Next
-            Finally
-                canvas.UnlockBits(data)
-            End Try
-        End Using
+    ' Reel dividers on the score's window overlay, at the boundaries of the digits
+    ' as this preview lays them out (x from 1, step width + Spacing / 2).
+    Private Shared Sub DrawScoreDividers(ByVal graphics As Graphics, ByVal window As Rectangle,
+                                         ByVal score As ReelAndLED.ScoreInfo, ByVal width As Single)
+        If score Is Nothing OrElse Not score.Reel3DDividers OrElse score.Digits < 2 Then Return
+        Dim lefts(score.Digits - 1) As Double
+        Dim x As Single = 1.0F
+        For i As Integer = 0 To score.Digits - 1
+            lefts(i) = x
+            x += width + score.Spacing / 2.0F
+        Next
+        ReelDivider.Draw(graphics, window, ReelDivider.Centers(lefts, width), score.Reel3DDividerWidth)
     End Sub
 
-    Private Sub ApplyScoreDragCanvasMask(ByVal bitmap As Bitmap, ByVal bounds As Rectangle)
-        If dragPreviewCanvasPixels Is Nothing Then Return
-        Dim data As BitmapData = bitmap.LockBits(New Rectangle(Point.Empty, bitmap.Size), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb)
-        Try
-            Dim row(bitmap.Width * 4 - 1) As Byte
-            For y As Integer = 0 To bitmap.Height - 1
-                Dim address As IntPtr = IntPtr.Add(data.Scan0, y * data.Stride)
-                Runtime.InteropServices.Marshal.Copy(address, row, 0, row.Length)
-                Dim canvasY As Integer = bounds.Y + CInt(Math.Floor(CDbl(y) * bounds.Height / bitmap.Height))
-                For x As Integer = 0 To bitmap.Width - 1
-                    Dim canvasX As Integer = bounds.X + CInt(Math.Floor(CDbl(x) * bounds.Width / bitmap.Width))
-                    Dim transmission As Integer = 0
-                    If canvasX >= 0 AndAlso canvasY >= 0 AndAlso canvasX < dragPreviewCanvasSize.Width AndAlso canvasY < dragPreviewCanvasSize.Height Then
-                        transmission = 255 - CInt(dragPreviewCanvasPixels((canvasY * dragPreviewCanvasSize.Width + canvasX) * 4 + 3))
-                    End If
-                    row(x * 4 + 3) = CByte((CInt(row(x * 4 + 3)) * transmission + 127) \ 255)
-                Next
-                Runtime.InteropServices.Marshal.Copy(row, 0, address, row.Length)
-            Next
-        Finally
-            bitmap.UnlockBits(data)
-        End Try
-    End Sub
     Private Sub DrawScoreDragPreview(ByVal graphics As Graphics,
                                      ByVal preview As ScoreDragPreview,
                                      ByVal scale As Single)
@@ -1611,37 +1832,9 @@ Public Class B2SPictureBox
         Dim rect As New Rectangle(score.Location, score.Size)
         If rect.Width <= 1 OrElse rect.Height <= 1 Then Return
 
-        ' Cached artwork is mapped first; the stationary canvas mask must not
-        ' rotate with the digits, and must cover the glass pass as well.
-        Dim points As PointF() = ScorePerspectivePoints(score, 1.0F)
-        If score.BehindCanvas AndAlso Me.Image IsNot Nothing Then
-            Dim bounds As Rectangle = Rectangle.FromLTRB(
-                CInt(Math.Floor(points.Min(Function(point) point.X))) - 2,
-                CInt(Math.Floor(points.Min(Function(point) point.Y))) - 2,
-                CInt(Math.Ceiling(points.Max(Function(point) point.X))) + 2,
-                CInt(Math.Ceiling(points.Max(Function(point) point.Y))) + 2)
-            If bounds.Width <= 0 OrElse bounds.Height <= 0 Then Return
-            Dim previewScale As Single = Math.Min(1.0F, Math.Max(0.05F, CSng(Mouse.factor)))
-            Using mapped As New Bitmap(Math.Max(1, CInt(Math.Ceiling(bounds.Width * previewScale))), Math.Max(1, CInt(Math.Ceiling(bounds.Height * previewScale))), PixelFormat.Format32bppArgb)
-                Using mappingGraphics As Graphics = Graphics.FromImage(mapped)
-                    mappingGraphics.Clear(Color.Transparent)
-                    mappingGraphics.ScaleTransform(mapped.Width / CSng(bounds.Width), mapped.Height / CSng(bounds.Height))
-                    mappingGraphics.TranslateTransform(-bounds.X, -bounds.Y)
-                    DrawScoreDragPreviewBitmap(mappingGraphics, preview.Content, points)
-                    If preview.GlassOverlay IsNot Nothing Then DrawScoreDragPreviewBitmap(mappingGraphics, preview.GlassOverlay, points)
-                End Using
-                ApplyScoreDragCanvasMask(mapped, bounds)
-                Using clipped As Bitmap = mapped
-                    If clipped IsNot Nothing Then graphics.DrawImage(clipped,
-                        New RectangleF(bounds.X * scale, bounds.Y * scale, bounds.Width * scale, bounds.Height * scale),
-                        New RectangleF(0, 0, clipped.Width, clipped.Height), GraphicsUnit.Pixel)
-                End Using
-            End Using
-        Else
-            Dim perspectivePoints As PointF() = ScorePerspectivePoints(score, scale)
-            DrawScoreDragPreviewBitmap(graphics, preview.Content, perspectivePoints)
-            If preview.GlassOverlay IsNot Nothing Then DrawScoreDragPreviewBitmap(graphics, preview.GlassOverlay, perspectivePoints)
-        End If
+        Dim perspectivePoints As PointF() = ScorePerspectivePoints(score, scale)
+        DrawScoreDragPreviewBitmap(graphics, preview.Content, perspectivePoints)
+        If preview.GlassOverlay IsNot Nothing Then DrawScoreDragPreviewBitmap(graphics, preview.GlassOverlay, perspectivePoints)
     End Sub
     Private Sub DrawScoreDragPreviewBitmap(ByVal graphics As Graphics,
                                            ByVal bitmap As Bitmap,
@@ -1694,16 +1887,15 @@ Public Class B2SPictureBox
                     reelImage = illuminated
                 End If
             End If
-            If score.Reel3DEnabled Then
-                Dim enhanced As Bitmap = ReelAndLED.Reel3DEffect.RenderReel(reelImage,
-                                                                           score.Reel3DBrightness,
-                                                                           score.Reel3DTemperature,
-                                                                           score.Reel3DDepth)
+            If score.Reel3DShown Then
+                Dim enhanced As Bitmap = CreateRealisticReelDigit(score, newSize)
+                If enhanced Is Nothing Then enhanced = RenderClassicReel(score, reelImage)
                 If enhanced IsNot Nothing Then
                     reelImage.Dispose()
                     reelImage = enhanced
                 End If
             End If
+            reelImage = SeeThroughIfDigitsOnly(score, reelImage)
             Using scoreBitmap As New Bitmap(Math.Max(2, rect.Width), Math.Max(2, rect.Height), Imaging.PixelFormat.Format32bppArgb)
                 Using sg As Graphics = Graphics.FromImage(scoreBitmap)
                     sg.Clear(Color.Transparent)
@@ -1714,23 +1906,13 @@ Public Class B2SPictureBox
                         x += width + score.Spacing / 2.0F
                     Next
                 End Using
-                Dim clippedScore As Bitmap = Nothing
-                If score.BehindCanvas AndAlso Me.Image IsNot Nothing Then
-                    clippedScore = Illumination.Lights.CreateCanvasClippedSnippet(scoreBitmap, Me.Image, rect)
-                End If
-                Try
-                    DrawPerspectiveBitmap(graphics, If(clippedScore, scoreBitmap), ScorePerspectivePoints(score, 1.0F))
-                Finally
-                    If clippedScore IsNot Nothing Then clippedScore.Dispose()
-                End Try
-                If score.Reel3DEnabled Then
+                DrawPerspectiveBitmap(graphics, scoreBitmap, ScorePerspectivePoints(score, 1.0F))
+                If score.Reel3DShown Then
                     Using glassOverlay As New Bitmap(scoreBitmap.Width, scoreBitmap.Height, Imaging.PixelFormat.Format32bppArgb)
                         Using overlayGraphics As Graphics = Graphics.FromImage(glassOverlay)
                             overlayGraphics.Clear(Color.Transparent)
-                            ReelAndLED.Reel3DEffect.DrawWindowOverlay(overlayGraphics,
-                                                                     New Rectangle(0, 0, glassOverlay.Width, glassOverlay.Height),
-                                                                     score.Reel3DDepth,
-                                                                     score.Reel3DGlass)
+                            DrawScoreDividers(overlayGraphics, New Rectangle(0, 0, glassOverlay.Width, glassOverlay.Height), score, width)
+                            DrawScoreWindowOverlay(overlayGraphics, New Rectangle(0, 0, glassOverlay.Width, glassOverlay.Height), score)
                         End Using
                         DrawPerspectiveBitmap(graphics, glassOverlay, ScorePerspectivePoints(score, 1.0F))
                     End Using
@@ -1744,17 +1926,227 @@ Public Class B2SPictureBox
     Private Sub DrawUnifiedBulbOrSnippetNative(ByVal graphics As Graphics,
                                                 ByVal composed As Bitmap,
                                                 ByVal bulb As Illumination.BulbInfo,
-                                                Optional ByVal forceVisible As Boolean = False)
-        If bulb Is Nothing OrElse Not LayerManager.IsVisible(bulb) OrElse Not BulbPassesCurrentFilter(bulb) OrElse (Not forceVisible AndAlso Not IsBlinkPhaseOn(bulb)) Then Return
+                                                Optional ByVal forceVisible As Boolean = False,
+                                                Optional ByVal ignoreCurrentFilter As Boolean = False)
+        If bulb Is Nothing OrElse Not LayerManager.IsVisible(bulb) OrElse
+           (Not ignoreCurrentFilter AndAlso Not BulbPassesCurrentFilter(bulb)) Then Return
         If Not IsPictureAnimationReferenceFrame(bulb) Then Return
         If bulb.IsImageSnippit Then
             DrawSnippetLayerNative(graphics, bulb)
         ElseIf (ShowIllumination OrElse forceVisible) AndAlso Not IsExternalIlluminationImageIlluminated Then
-            DrawBulbLayerOnCurrentComposite(graphics, composed, bulb)
+            If bulb.DynamicFrontLighting Then
+                ' Separate light layers remain visible at their normal Z order.
+                ' A non-separated visible base was already drawn below snippets.
+                If bulb.SeparateLightLayer Then DrawBulbLayerOnCurrentComposite(graphics, composed, bulb)
+                ' A settings-window preview forces the selected light on, and
+                ' Accurate Light Preview represents the authored illuminated
+                DrawDynamicFrontLightOnSnippets(graphics, composed, bulb, ignoreCurrentFilter)
+            Else
+                DrawBulbLayerOnCurrentComposite(graphics, composed, bulb)
+            End If
         End If
     End Sub
 
-    Private Sub DrawSnippetLayerNative(ByVal graphics As Graphics, ByVal bulb As Illumination.BulbInfo)
+    Private Function PreviewBulbIsDrawable(ByVal bulb As Illumination.BulbInfo,
+                                           ByVal forceVisible As Boolean,
+                                           ByVal ignoreCurrentFilter As Boolean) As Boolean
+        Return bulb IsNot Nothing AndAlso LayerManager.IsVisible(bulb) AndAlso
+               (ignoreCurrentFilter OrElse BulbPassesCurrentFilter(bulb)) AndAlso
+               IsPictureAnimationReferenceFrame(bulb)
+    End Function
+
+    Private Function DynamicFrontTargetsSnippet(ByVal light As Illumination.BulbInfo,
+                                                ByVal snippet As Illumination.BulbInfo) As Boolean
+        If light Is Nothing OrElse snippet Is Nothing Then Return False
+        If light.DynamicFrontTargetSelectionDefined Then
+            Return light.DynamicFrontTargetSnippetIDs.Contains(snippet.ID)
+        End If
+        Return light.DynamicFrontTargetSnippetID <= 0 OrElse
+               light.DynamicFrontTargetSnippetID = snippet.ID
+    End Function
+
+    Private Sub DrawDynamicFrontLightOnSnippets(ByVal graphics As Graphics,
+                                                ByVal composed As Bitmap,
+                                                ByVal light As Illumination.BulbInfo,
+                                                ByVal ignoreCurrentFilter As Boolean)
+        Dim visualBulbs As Illumination.BulbCollection = OwningBulbs
+        If graphics Is Nothing OrElse composed Is Nothing OrElse light Is Nothing OrElse
+           visualBulbs Is Nothing Then Return
+
+        Dim lightRect As New Rectangle(light.Location, light.Size)
+        Dim lightBounds As New Rectangle(light.LocationX, light.SizeX)
+        If light.GlowSpread > 0 AndAlso lightRect.Width > 0 AndAlso lightRect.Height > 0 Then
+            Dim scaleX As Double = If(lightRect.Width > 0, lightBounds.Width / CDbl(lightRect.Width), 1.0)
+            Dim scaleY As Double = If(lightRect.Height > 0, lightBounds.Height / CDbl(lightRect.Height), 1.0)
+            lightRect.Inflate(light.GlowSpread, light.GlowSpread)
+            lightBounds.Inflate(CInt(Math.Round(light.GlowSpread * scaleX)),
+                                CInt(Math.Round(light.GlowSpread * scaleY)))
+        End If
+        lightBounds = Illumination.Create.RotatedLightBounds(lightBounds, light.LightRotationAngle)
+        lightBounds.Intersect(New Rectangle(Point.Empty, composed.Size))
+        If lightBounds.Width <= 0 OrElse lightBounds.Height <= 0 Then Return
+
+        Dim renderer As New Illumination.Create()
+        Using lightField As Bitmap = renderer.CreateDynamicFrontLightField(
+            lightRect, lightBounds,
+            light.GlowSoftness, light.GlowFalloff, light.GlowIntensity,
+            light.SelectionMaskData, light.SelectionFeather,
+            light.GlobalMaskLayerExplicit AndAlso Not light.InFrontOfGlobalMask,
+            light.LightDiffusion,
+            light.MaskRadius, light.MaskSmooth, light.MaskFeather,
+            light.MaskContrast, light.MaskShiftEdge, light.FlasherRadialSpikes,
+            light.LightRotationAngle)
+            If lightField Is Nothing Then Return
+
+            ' Light the snippets from the bottom layer up (the canvas draws a higher
+            ' LayerOrder first), and hide each lit copy wherever a snippet above it
+            ' covers it, so a lit lower snippet never shows through the ones in front.
+            Dim covers As New Generic.Dictionary(Of Illumination.BulbInfo, Byte())()
+            Dim ordered As New Generic.List(Of Illumination.BulbInfo)()
+            For Each bulb As Illumination.BulbInfo In visualBulbs
+                If bulb IsNot Nothing Then ordered.Add(bulb)
+            Next
+            ordered = ordered.OrderByDescending(Function(bulb) bulb.LayerOrder).ToList()
+
+            For Each snippet As Illumination.BulbInfo In ordered
+                If snippet Is Nothing OrElse Not snippet.IsImageSnippit OrElse snippet.Image Is Nothing OrElse
+                   snippet.ZOrder >= light.ZOrder OrElse
+                   Not PreviewBulbIsDrawable(snippet, False, ignoreCurrentFilter) OrElse
+                   Not DynamicFrontTargetsSnippet(light, snippet) Then Continue For
+
+                Dim snippetBounds As New Rectangle(snippet.Location, snippet.Size)
+                Dim overlap As Rectangle = Rectangle.Intersect(lightBounds, snippetBounds)
+                If overlap.Width <= 0 OrElse overlap.Height <= 0 OrElse
+                   snippetBounds.Width <= 0 OrElse snippetBounds.Height <= 0 Then Continue For
+
+                Using snippetFrame As New Bitmap(snippetBounds.Width, snippetBounds.Height, PixelFormat.Format32bppArgb)
+                    Using snippetGraphics As Graphics = Graphics.FromImage(snippetFrame)
+                        snippetGraphics.Clear(Color.Transparent)
+                        snippetGraphics.SmoothingMode = Drawing2D.SmoothingMode.HighQuality
+                        snippetGraphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
+                        snippetGraphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
+                        snippetGraphics.TranslateTransform(-snippetBounds.X, -snippetBounds.Y)
+                        DrawSnippetLayerNative(snippetGraphics, snippet)
+                    End Using
+
+                    Dim sourceRect As New Rectangle(overlap.X - snippetBounds.X,
+                                                    overlap.Y - snippetBounds.Y,
+                                                    overlap.Width, overlap.Height)
+                    Using sourceCrop As Bitmap = snippetFrame.Clone(sourceRect, PixelFormat.Format32bppArgb)
+                        Using fieldCrop As New Bitmap(overlap.Width, overlap.Height, PixelFormat.Format32bppArgb)
+                            Using fieldGraphics As Graphics = Graphics.FromImage(fieldCrop)
+                                fieldGraphics.Clear(Color.Transparent)
+                                fieldGraphics.DrawImage(lightField,
+                                                        New Rectangle(Point.Empty, fieldCrop.Size),
+                                                        New RectangleF((overlap.X - lightBounds.X) * lightField.Width / CSng(lightBounds.Width),
+                                                                       (overlap.Y - lightBounds.Y) * lightField.Height / CSng(lightBounds.Height),
+                                                                       overlap.Width * lightField.Width / CSng(lightBounds.Width),
+                                                                       overlap.Height * lightField.Height / CSng(lightBounds.Height)),
+                                                        GraphicsUnit.Pixel)
+                            End Using
+
+                            Using illuminated As Bitmap = Illumination.ArtworkFlasherRenderer.RenderFromAlphaField(
+                                sourceCrop, fieldCrop, light.GlowIntensity, light.LightColor,
+                                light.FlasherStyle, light.FlasherSaturation,
+                                light.FlasherHighlightProtection, light.FlasherDarkAreaLift,
+                                light.ArtworkContrast)
+                                If illuminated IsNot Nothing Then
+                                    Illumination.Create.ApplyTemperatureToRenderedLight(illuminated, light.LightTemperature)
+                                    HideCoveredDynamicLight(illuminated, overlap, snippet, light, ordered, covers, ignoreCurrentFilter)
+                                    graphics.DrawImageUnscaled(illuminated, overlap.Location)
+                                End If
+                            End Using
+                        End Using
+                    End Using
+                End Using
+            Next
+        End Using
+    End Sub
+
+    ' Multiplies the lit copy's alpha by what is left uncovered by the image
+    ' snippets drawn after this snippet and before the light (lower LayerOrder
+    ' than the snippet, higher than the light). covers keeps each snippet's
+    ' alpha for the rest of this light's pass.
+    Private Sub HideCoveredDynamicLight(ByVal illuminated As Bitmap, ByVal overlap As Rectangle,
+                                        ByVal snippet As Illumination.BulbInfo, ByVal light As Illumination.BulbInfo,
+                                        ByVal ordered As Generic.List(Of Illumination.BulbInfo),
+                                        ByVal covers As Generic.Dictionary(Of Illumination.BulbInfo, Byte()),
+                                        ByVal ignoreCurrentFilter As Boolean)
+        Dim pixels As Byte() = Nothing
+        Dim stride As Integer = 0
+        Dim data As Imaging.BitmapData = Nothing
+        Try
+            For Each above As Illumination.BulbInfo In ordered
+                If above Is snippet OrElse Not above.IsImageSnippit OrElse above.Image Is Nothing OrElse
+                   above.LayerOrder >= snippet.LayerOrder OrElse above.LayerOrder <= light.LayerOrder OrElse
+                   Not PreviewBulbIsDrawable(above, False, ignoreCurrentFilter) Then Continue For
+                Dim aboveBounds As New Rectangle(above.Location, above.Size)
+                If aboveBounds.Width <= 0 OrElse aboveBounds.Height <= 0 Then Continue For
+                Dim common As Rectangle = Rectangle.Intersect(overlap, aboveBounds)
+                If common.Width <= 0 OrElse common.Height <= 0 Then Continue For
+
+                Dim alpha As Byte() = Nothing
+                If Not covers.TryGetValue(above, alpha) Then
+                    alpha = ReadSnippetAlpha(above, aboveBounds)
+                    covers(above) = alpha
+                End If
+                If alpha Is Nothing Then Continue For
+
+                If pixels Is Nothing Then
+                    data = illuminated.LockBits(New Rectangle(0, 0, illuminated.Width, illuminated.Height),
+                                                Imaging.ImageLockMode.ReadWrite, Imaging.PixelFormat.Format32bppArgb)
+                    stride = Math.Abs(data.Stride)
+                    pixels = New Byte(stride * illuminated.Height - 1) {}
+                    Runtime.InteropServices.Marshal.Copy(data.Scan0, pixels, 0, pixels.Length)
+                End If
+                For y As Integer = common.Top To common.Bottom - 1
+                    Dim coverRow As Integer = (y - aboveBounds.Y) * aboveBounds.Width - aboveBounds.X
+                    Dim pixelRow As Integer = (y - overlap.Y) * stride
+                    For x As Integer = common.Left To common.Right - 1
+                        Dim covered As Integer = alpha(coverRow + x)
+                        If covered = 0 Then Continue For
+                        Dim p As Integer = pixelRow + (x - overlap.X) * 4 + 3
+                        pixels(p) = CByte((pixels(p) * (255 - covered) + 127) \ 255)
+                    Next
+                Next
+            Next
+            If pixels IsNot Nothing Then Runtime.InteropServices.Marshal.Copy(pixels, 0, data.Scan0, pixels.Length)
+        Finally
+            If data IsNot Nothing Then illuminated.UnlockBits(data)
+        End Try
+    End Sub
+
+    ' The snippet's alpha over its own box, drawn exactly as the canvas draws it.
+    Private Function ReadSnippetAlpha(ByVal bulb As Illumination.BulbInfo, ByVal bounds As Rectangle) As Byte()
+        Using frame As New Bitmap(bounds.Width, bounds.Height, Imaging.PixelFormat.Format32bppArgb)
+            Using frameGraphics As Graphics = Graphics.FromImage(frame)
+                frameGraphics.Clear(Color.Transparent)
+                frameGraphics.SmoothingMode = Drawing2D.SmoothingMode.HighQuality
+                frameGraphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
+                frameGraphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
+                frameGraphics.TranslateTransform(-bounds.X, -bounds.Y)
+                DrawSnippetLayerNative(frameGraphics, bulb)
+            End Using
+            Dim alpha(bounds.Width * bounds.Height - 1) As Byte
+            Dim data As Imaging.BitmapData = frame.LockBits(New Rectangle(0, 0, bounds.Width, bounds.Height),
+                                                            Imaging.ImageLockMode.ReadOnly, Imaging.PixelFormat.Format32bppArgb)
+            Try
+                Dim row(bounds.Width * 4 - 1) As Byte
+                For y As Integer = 0 To bounds.Height - 1
+                    Runtime.InteropServices.Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length)
+                    For x As Integer = 0 To bounds.Width - 1
+                        alpha(y * bounds.Width + x) = row(x * 4 + 3)
+                    Next
+                Next
+            Finally
+                frame.UnlockBits(data)
+            End Try
+            Return alpha
+        End Using
+    End Function
+
+    Private Sub DrawSnippetLayerNative(ByVal graphics As Graphics,
+                                       ByVal bulb As Illumination.BulbInfo)
         If bulb.Image Is Nothing Then Return
         Dim target As New Rectangle(bulb.Location, bulb.Size)
         If target.Width <= 0 OrElse target.Height <= 0 Then Return
@@ -1763,16 +2155,25 @@ Public Class B2SPictureBox
         Dim clippedSnippet As Bitmap = Nothing
         Dim snippetImage As Image = bulb.Image
         If Not String.IsNullOrEmpty(bulb.SelectionMaskData) Then
-            clippedSnippet = Illumination.Lights.CreateSelectionMaskedSnippet(snippetImage, bulb.SelectionMaskData, target)
+            Dim isInfinity As Boolean = Not String.IsNullOrEmpty(bulb.SnippitInfo.InfinityLightsGroup)
+            clippedSnippet = Illumination.Lights.CreateSelectionMaskedSnippet(snippetImage, bulb.SelectionMaskData, target, False,
+                                                                               If(isInfinity, bulb.MaskRadius, 0),
+                                                                               If(isInfinity, bulb.MaskSmooth, 0),
+                                                                               If(isInfinity, bulb.MaskFeather, 0),
+                                                                               If(isInfinity, bulb.MaskShiftEdge, bulb.SnippitInfo.MaskShiftEdge),
+                                                                               If(isInfinity, 0, bulb.SnippitInfo.MaskEdgeSoftness),
+                                                                               If(isInfinity, 0, bulb.SnippitInfo.MaskOutwardDiffusion))
             If clippedSnippet IsNot Nothing Then snippetImage = clippedSnippet
-        End If
-        If bulb.SnippitInfo.BehindCanvas AndAlso Me.Image IsNot Nothing Then
-            Dim canvasClipped As Bitmap = Illumination.Lights.CreateCanvasClippedSnippet(snippetImage, Me.Image, target)
-            If canvasClipped IsNot Nothing Then
-                If clippedSnippet IsNot Nothing Then clippedSnippet.Dispose()
-                clippedSnippet = canvasClipped
-                snippetImage = clippedSnippet
-            End If
+        ElseIf bulb.SnippitInfo.MaskShiftEdge <> 0 OrElse bulb.SnippitInfo.MaskEdgeSoftness <> 0 OrElse
+               bulb.SnippitInfo.MaskOutwardDiffusion <> 0 Then
+            clippedSnippet = Illumination.Lights.CreateAlphaRefinedSnippet(snippetImage,
+                                                                           0,
+                                                                           0,
+                                                                           0,
+                                                                           bulb.SnippitInfo.MaskShiftEdge,
+                                                                           bulb.SnippitInfo.MaskEdgeSoftness,
+                                                                           bulb.SnippitInfo.MaskOutwardDiffusion)
+            If clippedSnippet IsNot Nothing Then snippetImage = clippedSnippet
         End If
         Try
             If layerOpacity >= 100 AndAlso brightness = 100 Then
@@ -1819,24 +2220,12 @@ Public Class B2SPictureBox
         Dim renderer As New Illumination.Create()
         Dim overlay As Image = Nothing
         Dim font As Font = Nothing
-        Dim convertedCanvas As Bitmap = Nothing
         Dim retainOverlay As Boolean = False
         Try
             If Not String.IsNullOrEmpty(bulb.Text) Then
                 font = New Font(bulb.FontName, bulb.FontSize, bulb.FontStyle)
             End If
             Dim renderBackground As Bitmap = composed
-            If bulb.LightBehindCanvas AndAlso Me.Image IsNot Nothing Then
-                renderBackground = TryCast(Me.Image, Bitmap)
-                If renderBackground Is Nothing Then
-                    convertedCanvas = New Bitmap(Me.Image.Width, Me.Image.Height, PixelFormat.Format32bppArgb)
-                    Using canvasGraphics As Graphics = Graphics.FromImage(convertedCanvas)
-                        canvasGraphics.Clear(Color.Transparent)
-                        canvasGraphics.DrawImageUnscaled(Me.Image, 0, 0)
-                    End Using
-                    renderBackground = convertedCanvas
-                End If
-            End If
             Dim signature As Long = BulbVisualSignature(bulb)
             Dim digest As String = BackdropDigest(renderBackground, rectX)
             Dim cached As CachedLightLayer = Nothing
@@ -1851,7 +2240,7 @@ Public Class B2SPictureBox
                                                   bulb.Intensity,
                                                   bulb.LightColor,
                                                   bulb.DodgeColor,
-                                                  If(bulb.Text, String.Empty),
+                                                  If(bulb.DrawnText(), String.Empty),
                                                   font,
                                                   bulb.TextAlignment,
                                                   bulb.IlluMode,
@@ -1860,14 +2249,7 @@ Public Class B2SPictureBox
                                                   bulb.GlowIntensity,
                                                   bulb.SelectionMaskData,
                                                   bulb.SelectionFeather,
-                                                  bulb.GlobalMaskLayerExplicit AndAlso Not bulb.InFrontOfGlobalMask, bulb.FlasherStyle, bulb.FlasherSaturation, bulb.FlasherHighlightProtection, bulb.FlasherDarkAreaLift, bulb.FlasherHotspotX, bulb.FlasherHotspotY, bulb.LightDiffusion, bulb.LightTemperature, bulb.UsesArtworkPixelRenderer, bulb.ArtworkContrast, bulb.MaskRadius, bulb.MaskSmartRadius, bulb.MaskSmooth, bulb.MaskFeather, bulb.MaskContrast, bulb.MaskShiftEdge, bulb.FlasherRadialSpikes, bulb.LightRotationAngle, bulb.LightBehindCanvas)
-            If overlay IsNot Nothing AndAlso bulb.LightBehindCanvas AndAlso Me.Image IsNot Nothing Then
-                Dim clipped As Bitmap = Illumination.Lights.CreateCanvasClippedSnippet(overlay, Me.Image, rectX)
-                If clipped IsNot Nothing Then
-                    overlay.Dispose()
-                    overlay = clipped
-                End If
-            End If
+                                                  bulb.GlobalMaskLayerExplicit AndAlso Not bulb.InFrontOfGlobalMask, bulb.FlasherStyle, bulb.FlasherSaturation, bulb.FlasherHighlightProtection, bulb.FlasherDarkAreaLift, bulb.FlasherHotspotX, bulb.FlasherHotspotY, bulb.LightDiffusion, bulb.LightTemperature, bulb.UsesArtworkPixelRenderer, bulb.ArtworkContrast, bulb.MaskRadius, bulb.MaskSmartRadius, bulb.MaskSmooth, bulb.MaskFeather, bulb.MaskContrast, bulb.MaskShiftEdge, bulb.FlasherRadialSpikes, bulb.LightRotationAngle, bulb.SeparateLightLayer, bulb.TextShape())
             If overlay IsNot Nothing Then graphics.DrawImageUnscaled(overlay, rectX.Location)
             If TypeOf overlay Is Bitmap Then
                 Dim size As Long = CLng(overlay.Width) * overlay.Height * 4L
@@ -1887,7 +2269,6 @@ Public Class B2SPictureBox
         Finally
             If overlay IsNot Nothing AndAlso Not retainOverlay Then overlay.Dispose()
             If font IsNot Nothing Then font.Dispose()
-            If convertedCanvas IsNot Nothing Then convertedCanvas.Dispose()
         End Try
     End Sub
 
@@ -1927,41 +2308,6 @@ Public Class B2SPictureBox
         If RomInfoFilter.Equals("fantasy") Then Return bulb.DualMode <> eDualMode.Authentic
         Return False
     End Function
-
-    Private Sub DrawSnippetLayer(ByVal graphics As Graphics, ByVal bulb As Illumination.BulbInfo, ByVal factor As Double)
-        If bulb.Image Is Nothing Then Return
-        Dim target As New Rectangle(CInt(bulb.Location.X * factor), CInt(bulb.Location.Y * factor),
-                                    CInt(bulb.Size.Width * factor), CInt(bulb.Size.Height * factor))
-        Dim layerOpacity As Integer = LayerManager.GetOpacity(bulb)
-        Dim brightness As Integer = Math.Max(0, Math.Min(200, bulb.SnippitInfo.Brightness))
-        If layerOpacity >= 100 AndAlso brightness = 100 Then
-            graphics.DrawImage(bulb.Image, target)
-        ElseIf layerOpacity > 0 Then
-            Using attributes As New ImageAttributes()
-                Dim matrix As New ColorMatrix()
-                Dim brightnessScale As Single = CSng(brightness / 100.0R)
-                matrix.Matrix00 = brightnessScale
-                matrix.Matrix11 = brightnessScale
-                matrix.Matrix22 = brightnessScale
-                matrix.Matrix33 = CSng(layerOpacity / 100.0)
-                attributes.SetColorMatrix(matrix)
-                graphics.DrawImage(bulb.Image, target, 0, 0, bulb.Image.Width, bulb.Image.Height, GraphicsUnit.Pixel, attributes)
-            End Using
-        End If
-    End Sub
-
-    Private Sub DrawBulbLayer(ByVal graphics As Graphics, ByVal bulb As Illumination.BulbInfo, ByVal factor As Double)
-        If Lights Is Nothing OrElse Lights.Images Is Nothing Then Return
-
-        For Each light As KeyValuePair(Of Integer, Illumination.Lights.ImageInfo) In Lights.Images
-            If light.Value Is Nothing OrElse light.Value.BulbID <> bulb.ID OrElse light.Value.Image Is Nothing Then Continue For
-            Dim sourceRect As Rectangle = light.Value.Rectangle
-            Dim target As New RectangleF(CSng(sourceRect.X * factor), CSng(sourceRect.Y * factor),
-                                         CSng(sourceRect.Width * factor), CSng(sourceRect.Height * factor))
-            graphics.DrawImage(light.Value.Image, target)
-            Exit For
-        Next
-    End Sub
 
     Protected Overrides Sub Dispose(ByVal disposing As Boolean)
         If disposing Then
@@ -2234,16 +2580,9 @@ Public Class B2SPictureBox
                             Next
                         End Using
                         MyBase.Image = newimage
-                    Else
-                        Dim image As Image = If(IsDMDPictureBox, Backglass.currentData.DMDImage, Backglass.currentData.Image)
-                        If image IsNot Nothing Then
-                            ' Accurate preview is drawn by DrawUnifiedVisualLayers, which
-                            ' owns its light cache. The export/animation images are unused here.
-                            If Not _ShowIntensityIllumination Then
-                                Lights.DrawImage(image, RomInfoFilter)
-                            End If
-                        End If
                     End If
+                    ' Otherwise the accurate preview is drawn by DrawUnifiedVisualLayers,
+                    ' which owns its light cache.
                 Else
                     If MyBase.Image IsNot Nothing AndAlso Not IsDMDPictureBox AndAlso IsExternalIlluminationImageIlluminated Then
                         IsExternalIlluminationImageIlluminated = False
@@ -2255,8 +2594,6 @@ Public Class B2SPictureBox
                             MyBase.Image = _image
                         End If
                     Else
-                        'Lights.ClearImages()
-                        Lights.ClearImage()
                     End If
                 End If
                 Me.Invalidate()
@@ -2348,29 +2685,32 @@ Public Class B2SPictureBox
         Get
             Dim newimage As Bitmap = New Bitmap(ExportCanvasImage())
             Using gr As Graphics = Graphics.FromImage(newimage)
-                For Each score As ReelAndLED.ScoreInfo In Backglass.currentScores
-                    With score
-                        If .Digits > 0 Then
-                            Dim rect As Rectangle = New Rectangle(score.Location, score.Size)
-                            Dim width As Single = ((rect.Width - .Spacing / 2 * (.Digits - 1)) / .Digits)
-                            Do While width * .Digits > rect.Width - 1
-                                width -= 1
-                            Loop
-                            Dim height As Integer = rect.Height - 1
-                            Dim x As Single = rect.X + 1
-                            Dim y As Integer = rect.Y + 1
-                            Dim newsize As Size = New Size(width, height)
-                            Dim image As Image = ResizeScoreReel(GetReelImage(.ReelType, Color.FromArgb(0, 0, 0), Backglass.currentData.UseDream7LEDs, Backglass.currentData.D7Thickness, Backglass.currentData.D7Shear, Backglass.currentData.D7Glow, newsize), newsize, score)
-                            If image IsNot Nothing Then
-                                For i As Integer = 1 To .Digits
-                                    gr.DrawImage(image, New Point(x, y))
-                                    x += width + .Spacing / 2
-                                Next
-                                image.Dispose()
+                Dim visualScores As ReelAndLED.ScoreCollection = OwningScores
+                If visualScores IsNot Nothing Then
+                    For Each score As ReelAndLED.ScoreInfo In visualScores
+                        With score
+                            If .Digits > 0 Then
+                                Dim rect As Rectangle = New Rectangle(score.Location, score.Size)
+                                Dim width As Single = ((rect.Width - .Spacing / 2 * (.Digits - 1)) / .Digits)
+                                Do While width * .Digits > rect.Width - 1
+                                    width -= 1
+                                Loop
+                                Dim height As Integer = rect.Height - 1
+                                Dim x As Single = rect.X + 1
+                                Dim y As Integer = rect.Y + 1
+                                Dim newsize As Size = New Size(width, height)
+                                Dim image As Image = ResizeScoreReel(GetReelImage(.ReelType, Color.FromArgb(0, 0, 0), Backglass.currentData.UseDream7LEDs, Backglass.currentData.D7Thickness, Backglass.currentData.D7Shear, Backglass.currentData.D7Glow, newsize), newsize, score)
+                                If image IsNot Nothing Then
+                                    For i As Integer = 1 To .Digits
+                                        gr.DrawImage(image, New Point(x, y))
+                                        x += width + .Spacing / 2
+                                    Next
+                                    image.Dispose()
+                                End If
                             End If
-                        End If
-                    End With
-                Next
+                        End With
+                    Next
+                End If
             End Using
             ' that's it
             Return newimage
@@ -2378,58 +2718,10 @@ Public Class B2SPictureBox
     End Property
     Public ReadOnly Property IlluminatedImage() As Image
         Get
-            ' create the light image
-            Lights.DrawImage(GetFirstOnImage())
-            ' do the overlay of the images
-            Dim newimage As Bitmap = New Bitmap(ExportCanvasImage())
-            Dim lightimage As Bitmap = If(Lights.Image IsNot Nothing, New Bitmap(Lights.Image), Nothing)
-            'lightimage.MakeTransparent(Color.White)
-            Using gr As Graphics = Graphics.FromImage(newimage)
-                If lightimage IsNot Nothing Then gr.DrawImage(lightimage, 0, 0)
-                For Each bulb As Illumination.BulbInfo In Backglass.currentBulbs
-                    If bulb.IsImageSnippit AndAlso bulb.Image IsNot Nothing Then
-                        Dim brightness As Single = CSng(Math.Max(0, Math.Min(200, bulb.SnippitInfo.Brightness)) / 100.0R)
-                        If brightness = 1.0F Then
-                            gr.DrawImage(bulb.Image, New Rectangle(bulb.Location, bulb.Size))
-                        Else
-                            Using attributes As New ImageAttributes()
-                                Dim matrix As New ColorMatrix()
-                                matrix.Matrix00 = brightness
-                                matrix.Matrix11 = brightness
-                                matrix.Matrix22 = brightness
-                                attributes.SetColorMatrix(matrix)
-                                gr.DrawImage(bulb.Image, New Rectangle(bulb.Location, bulb.Size), 0, 0, bulb.Image.Width, bulb.Image.Height, GraphicsUnit.Pixel, attributes)
-                            End Using
-                        End If
-                    End If
-                Next
-                For Each score As ReelAndLED.ScoreInfo In Backglass.currentScores
-                    With score
-                        If .Digits > 0 Then
-                            Dim rect As Rectangle = New Rectangle(score.Location, score.Size)
-                            Dim width As Single = ((rect.Width - .Spacing / 2 * (.Digits - 1)) / .Digits)
-                            Do While width * .Digits > rect.Width - 1
-                                width -= 1
-                            Loop
-                            Dim height As Integer = rect.Height - 1
-                            Dim x As Single = rect.X + 1
-                            Dim y As Integer = rect.Y + 1
-                            Dim newsize As Size = New Size(width, height)
-                            Dim image As Image = ResizeScoreReel(GetReelImage(.ReelType, .ReelColor, Backglass.currentData.UseDream7LEDs, Backglass.currentData.D7Thickness, Backglass.currentData.D7Shear, Backglass.currentData.D7Glow, newsize), newsize, score)
-                            If image IsNot Nothing Then
-                                For i As Integer = 1 To .Digits
-                                    gr.DrawImage(image, New Point(x, y))
-                                    x += width + .Spacing / 2
-                                Next
-                                image.Dispose()
-                            End If
-                        End If
-                    End With
-                Next
-            End Using
-            If lightimage IsNot Nothing Then lightimage.Dispose()
-            ' that's it
-            Return newimage
+            ' Export the same full-quality layer stack shown by Accurate Light
+            ' Preview.  Force every light on and ignore the editor's temporary
+            ' ROM/name filter, matching the established illuminated-export scope.
+            Return CreateLayeredPreviewImageForBulbs(Nothing, OwningBulbs, True)
         End Get
     End Property
     Public ReadOnly Property IlluminatedImageOnlyWithAlwaysOnLights() As Image

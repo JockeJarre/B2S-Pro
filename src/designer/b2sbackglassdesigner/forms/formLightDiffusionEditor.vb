@@ -18,32 +18,23 @@ Public Class formLightDiffusionEditor
     Private ReadOnly falloff As TrackBar
     Private ReadOnly transmissionContrast As TrackBar
     Private ReadOnly saveTheseSettings As CheckBox
-    Private flasherStyle As ComboBox
-    Private flasherSaturation As TrackBar
-    Private flasherHighlightProtection As TrackBar
-    Private flasherDarkAreaLift As TrackBar
-    Private flasherHotspotX As NumericUpDown
-    Private flasherHotspotY As NumericUpDown
     Private maskRadius As TrackBar
-    Private maskSmartRadius As CheckBox
     Private maskSmooth As TrackBar
     Private maskFeather As TrackBar
     Private maskContrast As TrackBar
     Private maskShiftEdge As TrackBar
     Private flasherRadialSpikes As TrackBar
     Private adjustmentPasses As NumericUpDown
-    Private flasherMaskStatus As Label
     Private flasherPreviewGroup As GroupBox
-    Private flasherMaskGroup As GroupBox
     Private flasherOkButton As Button
     Private flasherCloseButton As Button
     Private flasherTitleLabel As Label
     Private flasherDescriptionLabel As Label
     Private flasherSettingsGroup As GroupBox
     Private flasherPreviewModeGroup As GroupBox
+    Private separateLightLayerGroup As GroupBox
+    Private dynamicLightingGroup As GroupBox
     Private flasherQuickSelectButton As Button
-    Private flasherCopyButton As Button
-    Private flasherPasteButton As Button
     Private flasherResetButton As Button
     Private flasherLayoutRoot As TableLayoutPanel
     Private flasherLeftPanel As Panel
@@ -58,6 +49,7 @@ Public Class formLightDiffusionEditor
     Private ReadOnly originalLightTemperature As Integer
     Private ReadOnly originalLightPurpose As Illumination.eLightPurpose
     Private ReadOnly originalArtworkPixelLighting As Boolean
+    Private ReadOnly originalSeparateLightLayer As Boolean
     Private ReadOnly originalBlendMode As Integer
     Private ReadOnly originalPreviewQuality As Integer
     Private ReadOnly originalInFrontOfMask As Boolean
@@ -85,8 +77,6 @@ Public Class formLightDiffusionEditor
     Private ReadOnly originalArtworkBrightness As Integer
     Private ReadOnly originalArtworkContrast As Integer
     Private ReadOnly originalArtworkAdjustmentPasses As Integer
-    Private generateFlasherButton As Button
-    Private livePreviewOriginal As PictureBox
     Private livePreviewFlashed As PictureBox
     Private livePreviewStatus As Label
     Private livePreviewTimer As Timer
@@ -97,8 +87,6 @@ Public Class formLightDiffusionEditor
     Private blinkShowingFlashed As Boolean = True
     Private blinkPreviewStartedAt As Long = Diagnostics.Stopwatch.GetTimestamp()
     Private blinkPreviewSignature As String = Nothing
-    Private flasherPulseEnabled As CheckBox
-    Private flasherPulseDuration As NumericUpDown
     Private flasherPulsePreviewEndsAt As Long = 0
     Private flasherPulsePreviewNextAt As Long = 0
     Private flasherPulsePreviewRepeating As Boolean = False
@@ -107,9 +95,13 @@ Public Class formLightDiffusionEditor
     Private previewIndependentBlinkSource As Bitmap
     Private blinkerEnabled As CheckBox
     Private blinkerInterval As NumericUpDown
+    Private dynamicFrontLighting As CheckBox
+    Private dynamicFrontShowLight As CheckBox
+    Private dynamicFrontTargets As CheckedListBox
+    Private isUpdatingDynamicFrontTargets As Boolean = False
+    Private separateLightLayer As CheckBox
     Private isUpdatingLivePreview As Boolean = False
     Private isInitializing As Boolean = True
-    Private flashColorButton As Button
     Private previewOriginalSource As Bitmap
     Private previewFlashedSource As Bitmap
     Private previewZoomPercent As Integer = 0 ' 0 = fit to window
@@ -118,10 +110,14 @@ Public Class formLightDiffusionEditor
     Private previewIsPanning As Boolean = False
     Private previewPanStart As Point
     Private previewPanStartOffset As Point
-    Private lightPurposeFlasher As CheckBox
     Private currentProfileIsFlasher As Boolean
     Private ReadOnly originalBlinkEnabled As Boolean
     Private ReadOnly originalBlinkInterval As Integer
+    Private ReadOnly originalDynamicFrontLighting As Boolean
+    Private ReadOnly originalDynamicFrontShowLight As Boolean
+    Private ReadOnly originalDynamicFrontTargetSnippetID As Integer
+    Private ReadOnly originalDynamicFrontTargetSnippetIDs As List(Of Integer)
+    Private ReadOnly originalDynamicFrontTargetSelectionDefined As Boolean
     Private ReadOnly isDedicatedFlasher As Boolean
 
     ' Light and flasher slider profiles are now stored independently and persistently.
@@ -149,6 +145,7 @@ Public Class formLightDiffusionEditor
         originalLightTemperature = bulb.LightTemperature
         originalLightPurpose = bulb.LightPurpose
         originalArtworkPixelLighting = bulb.ArtworkPixelLighting
+        originalSeparateLightLayer = bulb.SeparateLightLayer
         originalBlendMode = bulb.GlowBlendMode
         originalPreviewQuality = bulb.GlowPreviewQuality
         originalInFrontOfMask = bulb.InFrontOfGlobalMask
@@ -178,6 +175,11 @@ Public Class formLightDiffusionEditor
         originalArtworkAdjustmentPasses = bulb.ArtworkAdjustmentPasses
         originalBlinkEnabled = bulb.BlinkEnabled
         originalBlinkInterval = bulb.BlinkInterval
+        originalDynamicFrontLighting = bulb.DynamicFrontLighting
+        originalDynamicFrontShowLight = bulb.DynamicFrontShowLight
+        originalDynamicFrontTargetSnippetID = bulb.DynamicFrontTargetSnippetID
+        originalDynamicFrontTargetSnippetIDs = New List(Of Integer)(bulb.DynamicFrontTargetSnippetIDs)
+        originalDynamicFrontTargetSelectionDefined = bulb.DynamicFrontTargetSelectionDefined
 
         ' Opening the new Light editor previews the same artwork-pixel pipeline
         ' as the Flasher editor. Cancel restores legacy lights unchanged; saving
@@ -278,6 +280,40 @@ Public Class formLightDiffusionEditor
             }
             Controls.Add(flasherPreviewModeGroup)
 
+            If Not isDedicatedFlasher Then
+                separateLightLayerGroup = New GroupBox With {
+                    .Text = "  SEPARATE LIGHT LAYER",
+                    .Left = 20, .Top = 710, .Width = 555, .Height = 55,
+                    .ForeColor = accent, .BackColor = panelColor,
+                    .Font = New Font("Tahoma", 9.0F, FontStyle.Bold)
+                }
+                separateLightLayer = New CheckBox With {
+                    .Name = "chkSeparateLightLayer",
+                    .Text = "Use light-only overlay layer",
+                    .Left = 18, .Top = 20, .Width = 220, .Height = 24,
+                    .Checked = bulb.SeparateLightLayer,
+                    .ForeColor = Color.WhiteSmoke, .Font = New Font("Tahoma", 9.0F)
+                }
+                Dim separateLayerDescription As New Label With {
+                    .Text = "Lights the full shape, including black pixels.",
+                    .Left = 245, .Top = 23, .Width = 285, .Height = 22,
+                    .ForeColor = Color.Silver, .Font = New Font("Tahoma", 8.25F)
+                }
+                AddHandler separateLightLayer.CheckedChanged, AddressOf SeparateLightLayerChanged
+                separateLightLayerGroup.Controls.AddRange(New Control() {separateLightLayer, separateLayerDescription})
+                Controls.Add(separateLightLayerGroup)
+            End If
+
+            dynamicLightingGroup = New GroupBox With {
+                .Text = "  DYNAMIC LIGHTING",
+                .Left = 20, .Top = If(isDedicatedFlasher, 694, 773),
+                .Width = 555, .Height = 174,
+                .ForeColor = accent, .BackColor = panelColor,
+                .Font = New Font("Tahoma", 9.0F, FontStyle.Bold),
+                .Visible = True
+            }
+            Controls.Add(dynamicLightingGroup)
+
             If isDedicatedFlasher Then
                 Dim flashedButton As New Button With {.Text = "☀  Live Flash", .Left = 18, .Top = 27, .Width = 126, .Height = 36, .FlatStyle = FlatStyle.Flat}
                 testPulseButton = New Button With {.Text = "⚡  Test Pulse", .Left = 164, .Top = 27, .Width = 126, .Height = 36, .FlatStyle = FlatStyle.Flat, .ForeColor = accent}
@@ -330,6 +366,41 @@ Public Class formLightDiffusionEditor
                 flasherPreviewModeGroup.Controls.AddRange(New Control() {blinkerEnabled, intervalLabel, blinkerInterval,
                                                                          millisecondsLabel, flashedButton, blinkButton})
             End If
+
+            dynamicFrontLighting = New CheckBox With {
+                .Name = "chkDynamicFrontLighting", .Text = "Dynamic front lighting",
+                .Left = 18, .Top = 20,
+                .Width = 170, .Height = 24, .Checked = bulb.DynamicFrontLighting,
+                .ForeColor = Color.WhiteSmoke, .Font = New Font("Tahoma", 9.0F)
+            }
+            AddHandler dynamicFrontLighting.CheckedChanged, AddressOf DynamicFrontLightingChanged
+            dynamicLightingGroup.Controls.Add(dynamicFrontLighting)
+
+            dynamicFrontShowLight = New CheckBox With {
+                .Name = "chkDynamicFrontShowLight", .Text = "Show light through mask",
+                .Left = 190, .Top = 20,
+                .Width = 170, .Height = 24, .Checked = bulb.DynamicFrontShowLight,
+                .Enabled = bulb.DynamicFrontLighting,
+                .ForeColor = Color.WhiteSmoke, .Font = New Font("Tahoma", 9.0F)
+            }
+            AddHandler dynamicFrontShowLight.CheckedChanged, AddressOf DynamicFrontShowLightChanged
+            dynamicLightingGroup.Controls.Add(dynamicFrontShowLight)
+
+            Dim dynamicTargetLabel As New Label With {
+                .Text = "Targets:", .Left = 18, .Top = 55, .Width = 70, .Height = 22,
+                .ForeColor = Color.WhiteSmoke, .Font = New Font("Tahoma", 9.0F)
+            }
+            dynamicFrontTargets = New CheckedListBox With {
+                .Name = "checkedDynamicFrontTargets", .Left = 18, .Top = 76,
+                .Width = 519, .Height = 82, .CheckOnClick = True,
+                .IntegralHeight = False,
+                .Enabled = bulb.DynamicFrontLighting,
+                .BackColor = Color.FromArgb(38, 40, 43), .ForeColor = Color.WhiteSmoke,
+                .Font = New Font("Tahoma", 9.0F)
+            }
+            dynamicLightingGroup.Controls.AddRange(New Control() {dynamicTargetLabel, dynamicFrontTargets})
+            PopulateDynamicFrontTargetList()
+            AddHandler dynamicFrontTargets.ItemCheck, AddressOf DynamicFrontTargetItemCheck
 
             If isDedicatedFlasher Then
                 flasherResetButton = New Button With {.Text = "Reset", .Width = 82, .Height = 38, .FlatStyle = FlatStyle.Flat}
@@ -538,7 +609,8 @@ Public Class formLightDiffusionEditor
         flasherLeftPanel = New Panel With {
             .Dock = DockStyle.Fill,
             .Margin = Padding.Empty,
-            .BackColor = BackColor
+            .BackColor = BackColor,
+            .AutoScroll = True
         }
         flasherRightLayout = New TableLayoutPanel With {
             .Dock = DockStyle.Fill,
@@ -567,7 +639,7 @@ Public Class formLightDiffusionEditor
 
         For Each control As Control In New Control() {
             flasherTitleLabel, flasherDescriptionLabel, flasherSettingsGroup,
-            flasherPreviewModeGroup, saveTheseSettings
+            flasherPreviewModeGroup, separateLightLayerGroup, dynamicLightingGroup, saveTheseSettings
         }
             If control IsNot Nothing Then flasherLeftPanel.Controls.Add(control)
         Next
@@ -601,6 +673,22 @@ Public Class formLightDiffusionEditor
             livePreviewStatus.Left = Math.Max(490, flasherPreviewGroup.ClientSize.Width - livePreviewStatus.Width - 8)
         End If
         LayoutFlasherSettingsMaskControls()
+        LayoutDynamicLightingTargets()
+    End Sub
+
+    ' The snippet target list shows up to 14 rows (at least the original 82 px)
+    ' and grows into any extra height at the bottom of the window; the left
+    ' panel scrolls when the list is taller than the window.
+    Private Sub LayoutDynamicLightingTargets()
+        If dynamicLightingGroup Is Nothing OrElse dynamicFrontTargets Is Nothing OrElse flasherLeftPanel Is Nothing Then Return
+        Const listMargin As Integer = 16
+        Dim rows As Integer = Math.Min(14, Math.Max(4, dynamicFrontTargets.Items.Count))
+        Dim listHeight As Integer = Math.Max(82, rows * dynamicFrontTargets.ItemHeight + 6)
+        Dim groupTop As Integer = dynamicLightingGroup.Top - flasherLeftPanel.AutoScrollPosition.Y
+        Dim fillHeight As Integer = flasherLeftPanel.ClientSize.Height - 10 - groupTop - dynamicFrontTargets.Top - listMargin
+        listHeight = Math.Max(listHeight, fillHeight)
+        dynamicFrontTargets.Height = listHeight
+        dynamicLightingGroup.Height = dynamicFrontTargets.Top + listHeight + listMargin
     End Sub
 
     Private Sub LayoutFlasherSettingsMaskControls()
@@ -694,17 +782,17 @@ Public Class formLightDiffusionEditor
             ' changes cannot alter that image while this modal editor is open.
             ' Keep it for the life of the dialog instead of rerendering every
             ' other flasher effect on every slider tick. The on image forces
-            ' only the active flasher and keeps every other flasher excluded.
+            ' only the selected flashers and keeps every other flasher excluded.
             Dim original As Bitmap = Nothing
             Dim flashed As Bitmap = Nothing
             If canvas IsNot Nothing Then
-                Dim otherFlashers As Generic.List(Of Illumination.BulbInfo) = PreviewFlashersExceptActive()
+                Dim otherFlashers As Generic.List(Of Illumination.BulbInfo) = PreviewFlashersExceptSelected()
                 Dim allFlashers As New Generic.List(Of Illumination.BulbInfo)(otherFlashers)
-                allFlashers.Add(bulb)
+                allFlashers.AddRange(selectedBulbs)
                 If previewOriginalSource Is Nothing Then
                     original = canvas.CreateLayeredPreviewImageForBulbs(allFlashers, Nothing)
                 End If
-                flashed = canvas.CreateLayeredPreviewImageForBulbs(otherFlashers, New Illumination.BulbInfo() {bulb})
+                flashed = canvas.CreateLayeredPreviewImageForBulbs(otherFlashers, selectedBulbs)
             End If
             If original Is Nothing AndAlso previewOriginalSource Is Nothing Then original = New Bitmap(bg)
             If flashed Is Nothing Then
@@ -718,8 +806,8 @@ Public Class formLightDiffusionEditor
                 SetFlashedPreviewSource(flashed)
             End If
             livePreviewStatus.Text = If(String.IsNullOrEmpty(bulb.SelectionMaskData),
-                                        "Live preview — the placed flasher box defines the mask.",
-                                        "Live preview — Quick Selection masks the flasher in the full backglass view.")
+                                        "Live preview — the selected flasher boxes define their masks.",
+                                        "Live preview — Quick Selection masks the selected flashers in the full backglass view.")
         Catch ex As Exception
             livePreviewStatus.Text = "Preview error: " & ex.Message
         Finally
@@ -727,12 +815,14 @@ Public Class formLightDiffusionEditor
         End Try
     End Sub
 
-    Private Function PreviewFlashersExceptActive() As Generic.List(Of Illumination.BulbInfo)
+    Private Function PreviewFlashersExceptSelected() As Generic.List(Of Illumination.BulbInfo)
         Dim result As New Generic.List(Of Illumination.BulbInfo)()
         If Backglass.currentBulbs Is Nothing Then Return result
 
+        Dim selectedSet As New Generic.HashSet(Of Illumination.BulbInfo)(selectedBulbs)
+
         For Each candidate As Illumination.BulbInfo In Backglass.currentBulbs
-            If candidate Is Nothing OrElse Object.ReferenceEquals(candidate, bulb) Then Continue For
+            If candidate Is Nothing OrElse selectedSet.Contains(candidate) Then Continue For
             If candidate.IlluMode = Illumination.eIlluMode.Flasher OrElse
                candidate.LightPurpose = Illumination.eLightPurpose.Flasher Then
                 result.Add(candidate)
@@ -823,7 +913,7 @@ Public Class formLightDiffusionEditor
                 bulb.UsesArtworkPixelRenderer,
                 bulb.ArtworkContrast, bulb.MaskRadius, bulb.MaskSmartRadius,
                 bulb.MaskSmooth, bulb.MaskFeather, bulb.MaskContrast, bulb.MaskShiftEdge,
-                bulb.FlasherRadialSpikes, bulb.LightRotationAngle)
+                bulb.FlasherRadialSpikes, bulb.LightRotationAngle, bulb.SeparateLightLayer)
             If overlay IsNot Nothing Then
                 Using g As Graphics = Graphics.FromImage(flashed)
                     g.DrawImage(overlay, rectX.X, rectX.Y, rectX.Width, rectX.Height)
@@ -875,7 +965,7 @@ Public Class formLightDiffusionEditor
             bulb.LightDiffusion, bulb.LightTemperature,
             True, bulb.ArtworkContrast, bulb.MaskRadius, bulb.MaskSmartRadius,
             bulb.MaskSmooth, bulb.MaskFeather, bulb.MaskContrast, bulb.MaskShiftEdge,
-            bulb.FlasherRadialSpikes, bulb.LightRotationAngle)
+            bulb.FlasherRadialSpikes, bulb.LightRotationAngle, bulb.SeparateLightLayer)
         If overlay Is Nothing Then Return
         Using g As Graphics = Graphics.FromImage(flashed)
             g.DrawImage(overlay, rectX.X, rectX.Y, rectX.Width, rectX.Height)
@@ -895,22 +985,6 @@ Public Class formLightDiffusionEditor
         QueueCanvasPreview()
     End Sub
 
-    Private Sub FlasherPulseControlChanged(ByVal sender As Object, ByVal e As EventArgs)
-        If flasherPulseEnabled Is Nothing OrElse flasherPulseDuration Is Nothing Then Return
-        UpdateFlasherPulseAvailability()
-        If isInitializing Then Return
-
-        Dim duration As Integer = If(flasherPulseEnabled.Checked,
-                                     Math.Max(50, Math.Min(5000, CInt(flasherPulseDuration.Value))),
-                                     0)
-        For Each selected As Illumination.BulbInfo In selectedBulbs
-            If selected IsNot Nothing AndAlso (selected.IlluMode = Illumination.eIlluMode.Flasher OrElse selected.LightPurpose = Illumination.eLightPurpose.Flasher) Then
-                selected.FlasherPulseDuration = duration
-            End If
-        Next
-        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
-    End Sub
-
     Private Sub TestFlasherPulsePreview(ByVal sender As Object, ByVal e As EventArgs)
         If bulb.IlluMode = Illumination.eIlluMode.Flasher Then
             If flasherPulsePreviewRepeating Then
@@ -922,9 +996,7 @@ Public Class formLightDiffusionEditor
         End If
 
         If previewMode IsNot Nothing Then previewMode.SelectedIndex = 0
-        Dim duration As Integer = If(flasherPulseDuration IsNot Nothing,
-                                     Math.Max(50, Math.Min(5000, CInt(flasherPulseDuration.Value))),
-                                     250)
+        Dim duration As Integer = 250
         flasherPulsePreviewEndsAt = Diagnostics.Stopwatch.GetTimestamp() +
                                   CLng(duration * Diagnostics.Stopwatch.Frequency / 1000.0R)
         If blinkTimer IsNot Nothing Then blinkTimer.Start()
@@ -1251,21 +1323,6 @@ Public Class formLightDiffusionEditor
         button.FlatAppearance.MouseDownBackColor = Color.FromArgb(64, 66, 70)
     End Sub
 
-    Private Sub FlashColor_Click(ByVal sender As Object, ByVal e As EventArgs)
-        Using dialog As New ColorDialog With {.Color = bulb.LightColor, .FullOpen = True}
-            If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
-            For Each selected As Illumination.BulbInfo In selectedBulbs
-                selected.LightColor = dialog.Color
-                selected.IsIlluminatedImageDirty = True
-            Next
-            flashColorButton.BackColor = dialog.Color
-            flashColorButton.ForeColor = If(dialog.Color.GetBrightness() < 0.45F, Color.White, Color.Black)
-            If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
-            QueueLivePreview()
-        QueueCanvasPreview()
-        End Using
-    End Sub
-
     Private Function AddMaskSlider(ByVal parent As Control,
                                    ByVal controlName As String,
                                    ByVal caption As String,
@@ -1324,82 +1381,6 @@ Public Class formLightDiffusionEditor
         Return slider
     End Function
 
-    Private Function AddMaskNumber(ByVal parent As Control, ByVal caption As String,
-                                   ByVal left As Integer, ByVal top As Integer,
-                                   ByVal value As Integer, ByVal minimum As Integer,
-                                   ByVal maximum As Integer) As NumericUpDown
-        parent.Controls.Add(New Label With {.Text = caption, .Left = left, .Top = top + 4, .Width = 100})
-        Dim number As New NumericUpDown With {.Left = left + 105, .Top = top, .Width = 120,
-                                              .Minimum = minimum, .Maximum = maximum,
-                                              .Value = Math.Max(minimum, Math.Min(maximum, value))}
-        parent.Controls.Add(number)
-        Return number
-    End Function
-
-    Private Function AddGroupSlider(ByVal group As GroupBox, ByVal caption As String, ByVal top As Integer, ByVal initialValue As Integer, ByVal minimum As Integer, ByVal maximum As Integer) As TrackBar
-        group.Controls.Add(New Label With {.Text = caption, .Left = 12, .Top = top + 7, .Width = 115})
-        Dim number As New NumericUpDown With {.Left = 454, .Top = top + 3, .Width = 68}
-        Dim slider As New TrackBar With {.Left = 127, .Top = top, .Width = 323, .Minimum = minimum, .Maximum = maximum, .TickFrequency = Math.Max(1, (maximum - minimum) \ 10), .Value = Math.Max(minimum, Math.Min(maximum, initialValue))}
-        TrackBarNumericLink.Bind(slider, number)
-        group.Controls.Add(slider) : group.Controls.Add(number)
-        Return slider
-    End Function
-
-    Private Sub UpdateLightPurposeButtonAppearance()
-        If lightPurposeFlasher Is Nothing Then Return
-
-        If lightPurposeFlasher.Checked Then
-            lightPurposeFlasher.Text = "FLASHER LIGHT — ACTIVE  •  CLICK TO CHANGE TO LAMP"
-            lightPurposeFlasher.BackColor = Color.FromArgb(184, 92, 0)
-            lightPurposeFlasher.ForeColor = Color.White
-            lightPurposeFlasher.FlatAppearance.BorderColor = Color.FromArgb(255, 181, 71)
-        Else
-            lightPurposeFlasher.Text = "LAMP LIGHT — ACTIVE  •  CLICK TO CHANGE TO FLASHER"
-            lightPurposeFlasher.BackColor = Color.FromArgb(48, 82, 122)
-            lightPurposeFlasher.ForeColor = Color.White
-            lightPurposeFlasher.FlatAppearance.BorderColor = Color.FromArgb(115, 170, 225)
-        End If
-        UpdateFlasherPulseAvailability()
-    End Sub
-
-    Private Sub UpdateFlasherPulseAvailability()
-        If flasherPulseEnabled Is Nothing OrElse flasherPulseDuration Is Nothing Then Return
-        Dim isFlasher As Boolean = bulb.IlluMode = Illumination.eIlluMode.Flasher OrElse
-                                   bulb.LightPurpose = Illumination.eLightPurpose.Flasher
-        flasherPulseEnabled.Enabled = isFlasher
-        flasherPulseDuration.Enabled = isFlasher AndAlso flasherPulseEnabled.Checked
-    End Sub
-
-    Private Sub LightPurposeChanged(ByVal sender As Object, ByVal e As EventArgs)
-        UpdateLightPurposeButtonAppearance()
-        If isInitializing Then Return
-
-        Dim requestedFlasherProfile As Boolean = lightPurposeFlasher.Checked
-        If requestedFlasherProfile = currentProfileIsFlasher Then Return
-
-        ' Save the slider positions under the profile we are LEAVING.
-        ' bulb.LightPurpose still contains the old type at this point.
-        Illumination.LightGlowDefaults.Save(CInt(spread.Value), softness.Value, falloff.Value,
-                                              intensity.Value, bulb,
-                                              If(lightDiffusion IsNot Nothing, lightDiffusion.Value, 0),
-                                              If(lightTemperature IsNot Nothing, lightTemperature.Value, 4000))
-
-        ' Change the object's type, then recall the completely separate profile.
-        bulb.LightPurpose = If(requestedFlasherProfile,
-                               Illumination.eLightPurpose.Flasher,
-                               Illumination.eLightPurpose.Lamp)
-        SetIntensityRange(requestedFlasherProfile)
-        currentProfileIsFlasher = requestedFlasherProfile
-        Illumination.LightGlowDefaults.ApplyTo(bulb)
-        LoadCurrentProfileIntoSliders()
-        ApplyToBulb()
-        QueueLivePreview()
-        QueueCanvasPreview()
-
-        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
-        RefreshOpenLayersPanel()
-    End Sub
-
     Private Sub SetIntensityRange(ByVal isFlasher As Boolean)
         If intensity Is Nothing Then Return
         Dim newMaximum As Decimal = If(isFlasher, 1600D, 800D)
@@ -1456,6 +1437,134 @@ Public Class formLightDiffusionEditor
         QueueCanvasPreview()
     End Sub
 
+    Private Sub DynamicFrontLightingChanged(ByVal sender As Object, ByVal e As EventArgs)
+        If isInitializing OrElse dynamicFrontLighting Is Nothing Then Return
+        If dynamicFrontShowLight IsNot Nothing Then
+            dynamicFrontShowLight.Enabled = dynamicFrontLighting.Checked
+            If Not dynamicFrontLighting.Checked Then dynamicFrontShowLight.Checked = False
+        End If
+        If dynamicFrontTargets IsNot Nothing Then dynamicFrontTargets.Enabled = dynamicFrontLighting.Checked
+        For Each selected As Illumination.BulbInfo In selectedBulbs
+            If selected Is Nothing OrElse selected.IsImageSnippit Then Continue For
+            selected.DynamicFrontLighting = dynamicFrontLighting.Checked
+            If selected.DynamicFrontLighting Then
+                selected.ArtworkPixelLighting = True
+            End If
+            selected.IsIlluminatedImageDirty = True
+        Next
+        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
+        QueueLivePreview()
+        QueueCanvasPreview()
+    End Sub
+
+    Private Sub SeparateLightLayerChanged(ByVal sender As Object, ByVal e As EventArgs)
+        If isInitializing OrElse separateLightLayer Is Nothing Then Return
+        For Each selected As Illumination.BulbInfo In selectedBulbs
+            If selected Is Nothing OrElse selected.IsImageSnippit Then Continue For
+            selected.SeparateLightLayer = separateLightLayer.Checked
+            selected.IsIlluminatedImageDirty = True
+        Next
+        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
+        QueueLivePreview()
+        QueueCanvasPreview()
+    End Sub
+
+    Private Sub PopulateDynamicFrontTargetList()
+        If dynamicFrontTargets Is Nothing Then Return
+        isUpdatingDynamicFrontTargets = True
+        dynamicFrontTargets.Items.Clear()
+
+        Try
+            If Backglass.currentData IsNot Nothing Then
+                Dim candidates As Illumination.BulbCollection = If(bulb.ParentForm = eParentForm.DMD,
+                                                                    Backglass.currentData.DMDBulbs,
+                                                                    Backglass.currentData.Bulbs)
+                If candidates IsNot Nothing Then
+                    Dim selectAllLegacyTargets As Boolean = Not bulb.DynamicFrontTargetSelectionDefined AndAlso
+                                                            bulb.DynamicFrontTargetSnippetID <= 0
+                    For Each candidate As Illumination.BulbInfo In candidates
+                        If candidate Is Nothing OrElse Not candidate.IsImageSnippit Then Continue For
+                        Dim targetName As String = If(String.IsNullOrWhiteSpace(candidate.Name),
+                                                      "Snippet " & candidate.ID.ToString(),
+                                                      candidate.Name)
+                        Dim isChecked As Boolean = If(bulb.DynamicFrontTargetSelectionDefined,
+                                                      bulb.DynamicFrontTargetSnippetIDs.Contains(candidate.ID),
+                                                      selectAllLegacyTargets OrElse bulb.DynamicFrontTargetSnippetID = candidate.ID)
+                        dynamicFrontTargets.Items.Add(New SnippetTargetItem(candidate.ID, targetName), isChecked)
+                    Next
+                End If
+            End If
+        Finally
+            isUpdatingDynamicFrontTargets = False
+        End Try
+    End Sub
+
+    Private Sub SelectDynamicFrontTargets(ByVal source As Illumination.BulbInfo)
+        If dynamicFrontTargets Is Nothing OrElse source Is Nothing Then Return
+        isUpdatingDynamicFrontTargets = True
+        Try
+            Dim selectAllLegacyTargets As Boolean = Not source.DynamicFrontTargetSelectionDefined AndAlso
+                                                    source.DynamicFrontTargetSnippetID <= 0
+            For index As Integer = 0 To dynamicFrontTargets.Items.Count - 1
+                Dim item As SnippetTargetItem = TryCast(dynamicFrontTargets.Items(index), SnippetTargetItem)
+                Dim isChecked As Boolean = item IsNot Nothing AndAlso
+                    If(source.DynamicFrontTargetSelectionDefined,
+                       source.DynamicFrontTargetSnippetIDs.Contains(item.ID),
+                       selectAllLegacyTargets OrElse source.DynamicFrontTargetSnippetID = item.ID)
+                dynamicFrontTargets.SetItemChecked(index, isChecked)
+            Next
+        Finally
+            isUpdatingDynamicFrontTargets = False
+        End Try
+    End Sub
+
+    Private Function SelectedDynamicFrontTargetIDs(Optional ByVal pendingIndex As Integer = -1,
+                                                   Optional ByVal pendingValue As CheckState = CheckState.Indeterminate) As List(Of Integer)
+        Dim targetIDs As New List(Of Integer)()
+        If dynamicFrontTargets Is Nothing Then Return targetIDs
+        For index As Integer = 0 To dynamicFrontTargets.Items.Count - 1
+            Dim state As CheckState = If(index = pendingIndex, pendingValue, dynamicFrontTargets.GetItemCheckState(index))
+            If state <> CheckState.Checked Then Continue For
+            Dim item As SnippetTargetItem = TryCast(dynamicFrontTargets.Items(index), SnippetTargetItem)
+            If item IsNot Nothing AndAlso item.ID > 0 AndAlso Not targetIDs.Contains(item.ID) Then targetIDs.Add(item.ID)
+        Next
+        Return targetIDs
+    End Function
+
+    Private Sub DynamicFrontTargetItemCheck(ByVal sender As Object, ByVal e As ItemCheckEventArgs)
+        If isInitializing OrElse isUpdatingDynamicFrontTargets OrElse dynamicFrontTargets Is Nothing Then Return
+        Dim targetIDs As List(Of Integer) = SelectedDynamicFrontTargetIDs(e.Index, e.NewValue)
+        If targetIDs.Count = 0 AndAlso dynamicFrontTargets.Items.Count > 0 Then
+            e.NewValue = CheckState.Checked
+            Return
+        End If
+        For Each selected As Illumination.BulbInfo In selectedBulbs
+            If selected Is Nothing OrElse selected.IsImageSnippit Then Continue For
+            selected.DynamicFrontTargetSelectionDefined = True
+            selected.DynamicFrontTargetSnippetIDs.Clear()
+            selected.DynamicFrontTargetSnippetIDs.AddRange(targetIDs)
+            selected.DynamicFrontTargetSnippetID = If(targetIDs.Count > 0, targetIDs(0), 0)
+            selected.IsIlluminatedImageDirty = True
+        Next
+        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
+        QueueLivePreview()
+        QueueCanvasPreview()
+    End Sub
+
+    Private Sub DynamicFrontShowLightChanged(ByVal sender As Object, ByVal e As EventArgs)
+        If isInitializing OrElse dynamicFrontShowLight Is Nothing Then Return
+        For Each selected As Illumination.BulbInfo In selectedBulbs
+            If selected Is Nothing OrElse selected.IsImageSnippit Then Continue For
+            selected.DynamicFrontShowLight = dynamicFrontLighting IsNot Nothing AndAlso
+                                             dynamicFrontLighting.Checked AndAlso
+                                             dynamicFrontShowLight.Checked
+            selected.IsIlluminatedImageDirty = True
+        Next
+        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
+        QueueLivePreview()
+        QueueCanvasPreview()
+    End Sub
+
     Protected Overrides Sub OnFormClosing(ByVal e As FormClosingEventArgs)
         Dim automaticFlasherCommit As Boolean = bulb.IlluMode = Illumination.eIlluMode.Flasher
         If Me.DialogResult = DialogResult.Cancel AndAlso Not automaticFlasherCommit Then
@@ -1467,6 +1576,7 @@ Public Class formLightDiffusionEditor
             bulb.LightTemperature = originalLightTemperature
             bulb.LightPurpose = originalLightPurpose
             bulb.ArtworkPixelLighting = originalArtworkPixelLighting
+            bulb.SeparateLightLayer = originalSeparateLightLayer
             bulb.GlowBlendMode = originalBlendMode
             bulb.GlowPreviewQuality = originalPreviewQuality
             bulb.InFrontOfGlobalMask = originalInFrontOfMask
@@ -1494,6 +1604,12 @@ Public Class formLightDiffusionEditor
             bulb.ArtworkAdjustmentPasses = originalArtworkAdjustmentPasses
             bulb.BlinkEnabled = originalBlinkEnabled
             bulb.BlinkInterval = originalBlinkInterval
+            bulb.DynamicFrontLighting = originalDynamicFrontLighting
+            bulb.DynamicFrontShowLight = originalDynamicFrontShowLight
+            bulb.DynamicFrontTargetSnippetID = originalDynamicFrontTargetSnippetID
+            bulb.DynamicFrontTargetSnippetIDs.Clear()
+            bulb.DynamicFrontTargetSnippetIDs.AddRange(originalDynamicFrontTargetSnippetIDs)
+            bulb.DynamicFrontTargetSelectionDefined = originalDynamicFrontTargetSelectionDefined
             If bulb.Image IsNot Nothing AndAlso Not Object.ReferenceEquals(bulb.Image, originalImage) Then bulb.Image.Dispose()
             bulb.Image = If(originalImage IsNot Nothing, New Bitmap(originalImage), Nothing)
             bulb.IsImageSnippit = originalIsImageSnippit
@@ -1540,13 +1656,13 @@ Public Class formLightDiffusionEditor
         ' Selection must not batch-copy unrelated slider values.
         Dim inFrontBeforeQuickSelection As Boolean = bulb.InFrontOfGlobalMask
 
-        ' Match the live preview's unlit artwork, including visible snippets.
+        ' Match the live preview with the selected light on so the illuminated
+        ' area remains visible while the user paints its Quick Selection mask.
         ' Keep full canvas coordinates for the saved selection mask.
-        Dim excludedLights As Generic.List(Of Illumination.BulbInfo) = PreviewLightsExceptSelected()
-        excludedLights.AddRange(selectedBulbs)
+        Dim otherLights As Generic.List(Of Illumination.BulbInfo) = PreviewLightsExceptSelected()
         Dim maskArtwork As Bitmap = Nothing
         Dim canvas As B2SPictureBox = Backglass.currentTabPage.CurrentPictureBox
-        If canvas IsNot Nothing Then maskArtwork = canvas.CreateLayeredPreviewImageForBulbs(excludedLights, Nothing)
+        If canvas IsNot Nothing Then maskArtwork = canvas.CreateLayeredPreviewImageForBulbs(otherLights, selectedBulbs)
         If maskArtwork Is Nothing Then maskArtwork = New Bitmap(bg)
         Using maskArtwork
         Using editor As New formQuickSelection(bulb, maskArtwork)
@@ -1573,13 +1689,6 @@ Public Class formLightDiffusionEditor
         End Using
     End Sub
 
-    Private Function FlasherMaskStatusText() As String
-        If String.IsNullOrEmpty(bulb.SelectionMaskData) Then
-            Return "No flasher area selected — use 1. Select Flasher Area before building."
-        End If
-        Return "Flasher area selected — refine the edge below, then preview or build it."
-    End Function
-
     Private Sub MaskRefinementControlChanged(ByVal sender As Object, ByVal e As EventArgs)
         If isInitializing OrElse maskRadius Is Nothing Then Return
         For Each selected As Illumination.BulbInfo In selectedBulbs
@@ -1594,7 +1703,6 @@ Public Class formLightDiffusionEditor
     Private Sub ApplyMaskRefinementToBulb(ByVal target As Illumination.BulbInfo)
         If target Is Nothing OrElse maskRadius Is Nothing Then Return
         target.MaskRadius = CInt(maskRadius.Value)
-        target.MaskSmartRadius = If(maskSmartRadius IsNot Nothing, maskSmartRadius.Checked, False)
         target.MaskSmooth = CInt(maskSmooth.Value)
         target.MaskFeather = CInt(maskFeather.Value)
         target.MaskContrast = CInt(maskContrast.Value)
@@ -1665,10 +1773,6 @@ Public Class formLightDiffusionEditor
         End Using
     End Function
 
-    Private Sub GenerateFlasherImage_Click(ByVal sender As Object, ByVal e As EventArgs)
-        GenerateFlasherImage(True)
-    End Sub
-
     Private Sub GenerateFlasherImage(ByVal showMessages As Boolean)
         If bulb.IlluMode <> Illumination.eIlluMode.Flasher Then Return
         If String.IsNullOrEmpty(bulb.SelectionMaskData) Then
@@ -1710,22 +1814,6 @@ Public Class formLightDiffusionEditor
         End Try
     End Sub
 
-    Private Sub CopyProperties_Click(ByVal sender As Object, ByVal e As EventArgs)
-        LightPropertyClipboard.CopyFrom(bulb)
-        For Each c As Control In Controls
-            If TypeOf c Is Button AndAlso c.Text = "Paste" Then c.Enabled = True
-        Next
-    End Sub
-
-    Private Sub PasteProperties_Click(ByVal sender As Object, ByVal e As EventArgs)
-        LightPropertyClipboard.PasteTo(bulb)
-        LoadBulbValues()
-        UpdateFlasherMaskAvailability()
-        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
-        QueueLivePreview()
-        QueueCanvasPreview()
-    End Sub
-
     Private Sub LoadBulbValues()
         isInitializing = True
         Try
@@ -1749,14 +1837,16 @@ Public Class formLightDiffusionEditor
                 If adjustmentPasses IsNot Nothing Then
                     adjustmentPasses.Value = Math.Max(adjustmentPasses.Minimum, Math.Min(adjustmentPasses.Maximum, bulb.ArtworkAdjustmentPasses))
                 End If
-                If maskSmartRadius IsNot Nothing Then maskSmartRadius.Checked = bulb.MaskSmartRadius
             End If
-            If flasherPulseEnabled IsNot Nothing AndAlso flasherPulseDuration IsNot Nothing Then
-                flasherPulseEnabled.Checked = bulb.FlasherPulseDuration > 0
-                flasherPulseDuration.Value = Math.Max(flasherPulseDuration.Minimum,
-                                                      Math.Min(flasherPulseDuration.Maximum,
-                                                               If(bulb.FlasherPulseDuration > 0, bulb.FlasherPulseDuration, 250)))
-                UpdateFlasherPulseAvailability()
+            If separateLightLayer IsNot Nothing Then separateLightLayer.Checked = bulb.SeparateLightLayer
+            If dynamicFrontLighting IsNot Nothing Then dynamicFrontLighting.Checked = bulb.DynamicFrontLighting
+            If dynamicFrontShowLight IsNot Nothing Then
+                dynamicFrontShowLight.Checked = bulb.DynamicFrontShowLight
+                dynamicFrontShowLight.Enabled = bulb.DynamicFrontLighting
+            End If
+            If dynamicFrontTargets IsNot Nothing Then
+                SelectDynamicFrontTargets(bulb)
+                dynamicFrontTargets.Enabled = bulb.DynamicFrontLighting
             End If
         Finally
             isInitializing = False
@@ -1770,67 +1860,31 @@ Public Class formLightDiffusionEditor
         intensity.Value = If(bulb.UsesArtworkPixelRenderer, 200, 100)
         If lightDiffusion IsNot Nothing Then lightDiffusion.Value = 0
         If lightTemperature IsNot Nothing Then lightTemperature.Value = 4000
-        If flasherPulseEnabled IsNot Nothing Then flasherPulseEnabled.Checked = False
-        If flasherPulseDuration IsNot Nothing Then flasherPulseDuration.Value = 250 : flasherPulseDuration.Enabled = False
         If maskRadius IsNot Nothing Then
             maskRadius.Value = 18 : maskSmooth.Value = 50 : maskFeather.Value = 52
             maskContrast.Value = 0 : maskShiftEdge.Value = 10
             If flasherRadialSpikes IsNot Nothing Then flasherRadialSpikes.Value = 0
             If adjustmentPasses IsNot Nothing Then adjustmentPasses.Value = 1
-            If maskSmartRadius IsNot Nothing Then maskSmartRadius.Checked = False
         End If
-    End Sub
-
-    Public Sub ApplyToBulb()
-        For Each selected As Illumination.BulbInfo In selectedBulbs
-            ApplyControlsToBulb(selected)
-        Next
-    End Sub
-
-    Private Sub ApplyControlsToBulb(ByVal target As Illumination.BulbInfo)
-        If Not target.IsImageSnippit AndAlso
-           target.IlluMode <> Illumination.eIlluMode.Flasher AndAlso
-           target.LightPurpose <> Illumination.eLightPurpose.Flasher Then
-            target.ArtworkPixelLighting = True
-        End If
-        target.GlowSpread = CInt(spread.Value)
-        target.GlowSoftness = softness.Value
-        target.GlowFalloff = falloff.Value
-        target.GlowIntensity = intensity.Value
-        If lightDiffusion IsNot Nothing Then target.LightDiffusion = lightDiffusion.Value
-        If lightTemperature IsNot Nothing Then target.LightTemperature = lightTemperature.Value
-        If lightPurposeFlasher IsNot Nothing Then
-            target.LightPurpose = If(lightPurposeFlasher.Checked,
-                                   Illumination.eLightPurpose.Flasher,
-                                   Illumination.eLightPurpose.Lamp)
-        End If
-        If transmissionContrast IsNot Nothing Then target.ArtworkContrast = transmissionContrast.Value
-        If blinkerEnabled IsNot Nothing Then target.BlinkEnabled = blinkerEnabled.Checked
-        If blinkerInterval IsNot Nothing Then target.BlinkInterval = Math.Max(1, Math.Min(60000, CInt(blinkerInterval.Value)))
-        If flasherPulseEnabled IsNot Nothing AndAlso flasherPulseDuration IsNot Nothing Then
-            target.FlasherPulseDuration = If(flasherPulseEnabled.Checked,
-                                             Math.Max(50, Math.Min(5000, CInt(flasherPulseDuration.Value))),
-                                             0)
-        End If
-        If maskRadius IsNot Nothing Then
-            ApplyMaskRefinementToBulb(target)
-            target.ArtworkBrightness = Math.Max(-100, Math.Min(300, intensity.Value - 100))
-            If transmissionContrast IsNot Nothing Then target.ArtworkContrast = transmissionContrast.Value
-            target.FlasherStyle = 1
-        End If
-        target.IsIlluminatedImageDirty = True
     End Sub
 
     Private NotInheritable Class LightSettingsSnapshot
-        Private ReadOnly spread, softness, falloff, glowIntensity, diffusion, temperature, artworkBrightness, artworkContrast, adjustmentPasses, maskRadius, maskSmooth, maskFeather, maskContrast, maskShiftEdge, flasherRadialSpikes, blinkInterval, flasherPulseDuration As Integer
+        Private ReadOnly spread, softness, falloff, glowIntensity, diffusion, temperature, artworkBrightness, artworkContrast, adjustmentPasses, maskRadius, maskSmooth, maskFeather, maskContrast, maskShiftEdge, flasherRadialSpikes, blinkInterval, flasherPulseDuration, dynamicFrontTargetSnippetID As Integer
+        Private ReadOnly dynamicFrontTargetSnippetIDs As List(Of Integer)
         Private ReadOnly purpose As Illumination.eLightPurpose
-        Private ReadOnly inFront, globalMaskLayerExplicit, blinkEnabled, smartRadius, artworkPixelLighting As Boolean
+        Private ReadOnly inFront, globalMaskLayerExplicit, blinkEnabled, smartRadius, artworkPixelLighting, separateLayer, dynamicFrontLighting, dynamicFrontShowLight, dynamicFrontTargetSelectionDefined As Boolean
         Private ReadOnly lightColor As Color
 
         Public Sub New(ByVal source As Illumination.BulbInfo)
             spread = source.GlowSpread : softness = source.GlowSoftness : falloff = source.GlowFalloff : glowIntensity = source.GlowIntensity
             diffusion = source.LightDiffusion : temperature = source.LightTemperature : purpose = source.LightPurpose
             artworkPixelLighting = source.ArtworkPixelLighting
+            separateLayer = source.SeparateLightLayer
+            dynamicFrontLighting = source.DynamicFrontLighting
+            dynamicFrontShowLight = source.DynamicFrontShowLight
+            dynamicFrontTargetSnippetID = source.DynamicFrontTargetSnippetID
+            dynamicFrontTargetSnippetIDs = New List(Of Integer)(source.DynamicFrontTargetSnippetIDs)
+            dynamicFrontTargetSelectionDefined = source.DynamicFrontTargetSelectionDefined
             artworkBrightness = source.ArtworkBrightness : artworkContrast = source.ArtworkContrast : adjustmentPasses = source.ArtworkAdjustmentPasses
             maskRadius = source.MaskRadius : smartRadius = source.MaskSmartRadius : maskSmooth = source.MaskSmooth : maskFeather = source.MaskFeather
             maskContrast = source.MaskContrast : maskShiftEdge = source.MaskShiftEdge : inFront = source.InFrontOfGlobalMask : globalMaskLayerExplicit = source.GlobalMaskLayerExplicit
@@ -1843,6 +1897,13 @@ Public Class formLightDiffusionEditor
             target.GlowSpread = spread : target.GlowSoftness = softness : target.GlowFalloff = falloff : target.GlowIntensity = glowIntensity
             target.LightDiffusion = diffusion : target.LightTemperature = temperature : target.LightPurpose = purpose
             target.ArtworkPixelLighting = artworkPixelLighting
+            target.SeparateLightLayer = separateLayer
+            target.DynamicFrontLighting = dynamicFrontLighting
+            target.DynamicFrontShowLight = dynamicFrontShowLight
+            target.DynamicFrontTargetSnippetID = dynamicFrontTargetSnippetID
+            target.DynamicFrontTargetSnippetIDs.Clear()
+            target.DynamicFrontTargetSnippetIDs.AddRange(dynamicFrontTargetSnippetIDs)
+            target.DynamicFrontTargetSelectionDefined = dynamicFrontTargetSelectionDefined
             target.ArtworkBrightness = artworkBrightness : target.ArtworkContrast = artworkContrast : target.ArtworkAdjustmentPasses = adjustmentPasses
             target.MaskRadius = maskRadius : target.MaskSmartRadius = smartRadius : target.MaskSmooth = maskSmooth : target.MaskFeather = maskFeather
             target.MaskContrast = maskContrast : target.MaskShiftEdge = maskShiftEdge : target.InFrontOfGlobalMask = inFront : target.GlobalMaskLayerExplicit = globalMaskLayerExplicit
@@ -1851,6 +1912,20 @@ Public Class formLightDiffusionEditor
             target.FlasherPulseDuration = flasherPulseDuration
             target.IsIlluminatedImageDirty = True
         End Sub
+    End Class
+
+    Private NotInheritable Class SnippetTargetItem
+        Public ReadOnly Property ID As Integer
+        Private ReadOnly displayName As String
+
+        Public Sub New(ByVal targetID As Integer, ByVal targetName As String)
+            ID = Math.Max(0, targetID)
+            displayName = If(targetName, String.Empty)
+        End Sub
+
+        Public Overrides Function ToString() As String
+            Return If(ID > 0, displayName & "  [" & ID.ToString() & "]", displayName)
+        End Function
     End Class
 
 End Class

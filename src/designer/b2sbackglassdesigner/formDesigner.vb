@@ -1,4 +1,4 @@
-﻿Imports System
+Imports System
 Imports System.IO
 Imports System.Runtime.InteropServices
 
@@ -12,7 +12,6 @@ Public Class formDesigner
     Private WithEvents formToolResources As formToolResources = New formToolResources()
     Private WithEvents formToolLayers As formToolLayers = New formToolLayers()
     Private tsmiLayersEnhanced As ToolStripMenuItem
-    Private tsmiLayerManagerView As ToolStripMenuItem
     ' B2S Pro integrated two-row header matching the approved visual target.
     Private b2sProHeader As TableLayoutPanel
     Private b2sProLogo As PictureBox
@@ -23,6 +22,8 @@ Public Class formDesigner
     Private tsbMakeSnippetEnhanced As ToolStripButton
     Private tsbAddFlasherEnhanced As ToolStripButton
     Private tsbAddTextEnhanced As ToolStripButton
+    Private tsbGenerateInfinityLights As ToolStripButton
+    Private tsmiGenerateInfinityLights As ToolStripMenuItem
     Private tsbManageAnimationsEnhanced As ToolStripButton
     Private tsbChooseReelTypeEnhanced As ToolStripButton
     Private tsbBackglassBrightnessEnhanced As ToolStripButton
@@ -79,7 +80,6 @@ Public Class formDesigner
     Private recent As Recent = New Recent()
     Private WithEvents coding As Coding = New Coding()
 
-    Private WithEvents UndoEvents As Undo = New Undo()
 
     Private ignoreChanges As Boolean = False
 
@@ -117,6 +117,7 @@ Public Class formDesigner
         InitializeEnhancedEditMenu()
         InitializeThemeMenu()
         InitializeB2SProVisuals()
+        InitializeInfinityLightsCommand()
         InitializeLayersPanel()
         InitializeAutoSave()
         ' Reparenting and toolbar styling can recreate the native hosted controls.
@@ -128,6 +129,30 @@ Public Class formDesigner
         ' monitor-aware layout restore always runs during normal startup.
         WindowStateManager.Attach(Me)
 
+    End Sub
+
+    Private Sub InitializeInfinityLightsCommand()
+        tsmiGenerateInfinityLights = New ToolStripMenuItem("Generate Infinity Lights...", InfinityLightGenerator.CreateToolbarIcon())
+        tsmiGenerateInfinityLights.ToolTipText = "Replace the selected light box with generated bulb rings and a looping animation"
+        AddHandler tsmiGenerateInfinityLights.Click, AddressOf GenerateInfinityLights_Click
+        Dim insertIndex As Integer = tsmiIllumination.DropDownItems.IndexOf(tsmiManageAnimations)
+        If insertIndex < 0 Then insertIndex = tsmiIllumination.DropDownItems.Count
+        tsmiIllumination.DropDownItems.Insert(insertIndex, tsmiGenerateInfinityLights)
+
+        tsbGenerateInfinityLights = New ToolStripButton() With {
+            .Name = "tsbGenerateInfinityLights",
+            .Text = "Infinity" & vbCrLf & "Lights",
+            .ToolTipText = "Generate animated infinity lights inside the selected light box",
+            .Enabled = tsmiAddNewBulbFrame.Enabled,
+            .Image = InfinityLightGenerator.CreateToolbarIcon(),
+            .DisplayStyle = ToolStripItemDisplayStyle.ImageAndText
+        }
+        AddHandler tsbGenerateInfinityLights.Click, AddressOf GenerateInfinityLights_Click
+        AddHandler tsmiAddNewBulbFrame.EnabledChanged,
+            Sub() tsbGenerateInfinityLights.Enabled = tsmiAddNewBulbFrame.Enabled
+        Dim toolbarIndex As Integer = tsB2SDesigner.Items.IndexOf(tsbAddSnippetEnhanced) + 1
+        tsB2SDesigner.Items.Insert(toolbarIndex, tsbGenerateInfinityLights)
+        B2SProMainToolbar.Apply(tsB2SDesigner)
     End Sub
 
 #End Region
@@ -705,32 +730,6 @@ Public Class formDesigner
         End Using
     End Sub
 
-    Private Function CreateLogoFileButton(caption As String, icon As Image, handler As EventHandler) As Button
-        Dim button As New Button With {
-            .Name = "btnLogo" & caption.Replace(" ", String.Empty),
-            .Text = caption,
-            .Image = ResizeToolbarImage(icon, 14, 14),
-            .ImageAlign = ContentAlignment.TopCenter,
-            .TextAlign = ContentAlignment.BottomCenter,
-            .TextImageRelation = TextImageRelation.ImageAboveText,
-            .Size = New Size(44, 32),
-            .Margin = New Padding(1, 0, 1, 0),
-            .Padding = New Padding(1, 0, 1, 0),
-            .FlatStyle = FlatStyle.Flat,
-            .BackColor = Color.FromArgb(4, 7, 12),
-            .ForeColor = Color.White,
-            .Font = New Font("Segoe UI Condensed", 6.25F, FontStyle.Regular),
-            .TabStop = False,
-            .UseVisualStyleBackColor = False
-        }
-        button.FlatAppearance.BorderColor = Color.FromArgb(140, 30, 149, 225)
-        button.FlatAppearance.BorderSize = 1
-        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(62, 37, 53, 105)
-        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(105, 75, 35, 150)
-        AddHandler button.Click, handler
-        Return button
-    End Function
-
     Private Function ResizeToolbarImage(source As Image, width As Integer, height As Integer) As Image
         If source Is Nothing Then Return Nothing
         Dim result As New Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb)
@@ -890,11 +889,6 @@ Public Class formDesigner
 
     Private Sub MainMenuBlankArea_MouseDown(sender As Object, e As MouseEventArgs)
         If msB2SDesigner.GetItemAt(e.Location) Is Nothing Then MainHeader_MouseDown(sender, e)
-    End Sub
-
-    Private Sub MainMenuBlankArea_DoubleClick(sender As Object, e As EventArgs)
-        Dim mousePoint As Point = msB2SDesigner.PointToClient(Cursor.Position)
-        If msB2SDesigner.GetItemAt(mousePoint) Is Nothing Then MainHeader_DoubleClick(sender, e)
     End Sub
 
     Private Sub MainToolbarBlankArea_MouseDown(sender As Object, e As MouseEventArgs)
@@ -1072,14 +1066,6 @@ Public Class formDesigner
 
     End Sub
 
-    Private Sub LayerManagerView_Click(sender As Object, e As EventArgs)
-        ShowLayersPanel()
-        If formToolLayers IsNot Nothing Then
-            formToolLayers.Activate()
-            formToolLayers.BringToFront()
-        End If
-    End Sub
-
     Private Sub LayersMenu_Click(sender As Object, e As EventArgs)
         If tsmiLayersEnhanced.Checked Then
             ShowLayersPanel()
@@ -1178,12 +1164,12 @@ Public Class formDesigner
         Dim data As Backglass.Data = Backglass.currentData
         Dim wasDirty As Boolean = data.IsDirty
         Try
-            Dim recoveryFile As String = If(IsB2SProRecoveryPath(data.RecoverySourceFilePath),
+            Dim recoveryFile As String = If(IsB2SProjectRecoveryPath(data.RecoverySourceFilePath),
                                             data.RecoverySourceFilePath,
                                             RecoveryFileFor(data))
-            If Not IsB2SProRecoveryPath(recoveryFile) Then Throw New InvalidOperationException("The AutoRecovery destination is invalid.")
+            If Not IsB2SProjectRecoveryPath(recoveryFile) Then Throw New InvalidOperationException("The AutoRecovery destination is invalid.")
             Dim saveStartedUtc As DateTime = DateTime.UtcNow
-            If coding.CreateB2SProFile(recoveryFile, isRecoverySnapshot:=True) AndAlso
+            If WriteProjectFile(data, recoveryFile) AndAlso
                IO.File.Exists(recoveryFile) AndAlso
                IO.File.GetLastWriteTimeUtc(recoveryFile) >= saveStartedUtc.AddSeconds(-2) Then
                 data.RecoverySourceFilePath = IO.Path.GetFullPath(recoveryFile)
@@ -1201,7 +1187,13 @@ Public Class formDesigner
         End Try
     End Sub
 
-    Private Function B2SProFileFor(ByVal data As Backglass.Data) As String
+    Private Function ProjectFileFor(ByVal data As Backglass.Data) As String
+        If data Is Nothing OrElse String.IsNullOrWhiteSpace(data.Name) Then Return String.Empty
+        Dim fileName As String = data.Name & B2SProjectFileExtension
+        Return IO.Path.Combine(BackglassProjectsPath, data.Name, fileName)
+    End Function
+
+    Private Function RuntimeB2SProFileFor(ByVal data As Backglass.Data) As String
         If data Is Nothing OrElse String.IsNullOrWhiteSpace(data.Name) Then Return String.Empty
         Dim fileName As String = If(String.IsNullOrWhiteSpace(data.VSName), data.Name, data.VSName) & B2SProFileExtension
         Return IO.Path.Combine(BackglassProjectsPath, data.Name, fileName)
@@ -1228,16 +1220,16 @@ Public Class formDesigner
         Return IO.Path.Combine(BackglassProjectsPath,
                                projectName,
                                AutoRecoverySuffix,
-                               fileBase & "_" & AutoRecoverySuffix & "_" & token & B2SProFileExtension)
+                               fileBase & "_" & AutoRecoverySuffix & "_" & token & B2SBackupFileExtension)
     End Function
 
-    Private Function IsB2SProRecoveryPath(ByVal filename As String) As Boolean
+    Private Function IsB2SProjectRecoveryPath(ByVal filename As String) As Boolean
         If String.IsNullOrWhiteSpace(filename) Then Return False
         Try
             Dim fullPath As String = IO.Path.GetFullPath(filename)
             Dim projectsRoot As String = IO.Path.GetFullPath(BackglassProjectsPath).TrimEnd(IO.Path.DirectorySeparatorChar)
             Return fullPath.StartsWith(projectsRoot & IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) AndAlso
-                   IO.Path.GetExtension(fullPath).Equals(B2SProFileExtension, StringComparison.OrdinalIgnoreCase) AndAlso
+                   IO.Path.GetExtension(fullPath).Equals(B2SBackupFileExtension, StringComparison.OrdinalIgnoreCase) AndAlso
                    IO.Path.GetFileNameWithoutExtension(fullPath).IndexOf("_" & AutoRecoverySuffix & "_", StringComparison.OrdinalIgnoreCase) >= 0 AndAlso
                    IO.Path.GetFileName(IO.Path.GetDirectoryName(fullPath)).Equals(AutoRecoverySuffix, StringComparison.OrdinalIgnoreCase)
         Catch
@@ -1246,7 +1238,7 @@ Public Class formDesigner
     End Function
 
     Private Sub RemoveRecoveryCopy(ByVal data As Backglass.Data)
-        If data Is Nothing OrElse Not IsB2SProRecoveryPath(data.RecoverySourceFilePath) Then Return
+        If data Is Nothing OrElse Not IsB2SProjectRecoveryPath(data.RecoverySourceFilePath) Then Return
         Dim filename As String = data.RecoverySourceFilePath
         Try
             If IO.File.Exists(filename) Then IO.File.Delete(filename)
@@ -1266,11 +1258,11 @@ Public Class formDesigner
         For Each projectFolder As String In IO.Directory.GetDirectories(BackglassProjectsPath)
             Dim recoveryFolder As String = IO.Path.Combine(projectFolder, AutoRecoverySuffix)
             If Not IO.Directory.Exists(recoveryFolder) Then Continue For
-            For Each recoveryFile As String In IO.Directory.GetFiles(recoveryFolder, "Unsaved_*_" & AutoRecoverySuffix & "_*.B2SPro")
-                If Not IsB2SProRecoveryPath(recoveryFile) Then Continue For
+            For Each recoveryFile As String In IO.Directory.GetFiles(recoveryFolder, "Unsaved_*_" & AutoRecoverySuffix & "_*" & B2SBackupFileExtension)
+                If Not IsB2SProjectRecoveryPath(recoveryFile) Then Continue For
                 Try
                     Dim recoveryData As Backglass.Data = Nothing
-                    If Not coding.ImportBackglassFile(recoveryData, recoveryFile, preserveEmbeddedVSName:=True) OrElse
+                    If Not LoadProjectFile(recoveryData, recoveryFile) OrElse
                        recoveryData Is Nothing Then Continue For
                     recoveryData.RecoverySourceFilePath = recoveryFile
                     Dim answer As DialogResult = B2SMessageBox.Show(Me,
@@ -1291,19 +1283,49 @@ Public Class formDesigner
         Next
     End Sub
 
-    Private Function SaveB2SPro(ByVal data As Backglass.Data,
-                                Optional ByVal markClean As Boolean = True,
-                                Optional ByVal outputFilename As String = "") As Boolean
+    Private Function WriteProjectFile(ByVal data As Backglass.Data, ByVal target As String) As Boolean
+        If data Is Nothing OrElse String.IsNullOrWhiteSpace(target) Then Return False
+        Dim projectXml As Xml.XmlDocument = Nothing
+        save.SaveData(data, projectXml)
+        If projectXml Is Nothing Then Return False
+
+        Dim directory As String = IO.Path.GetDirectoryName(target)
+        If Not String.IsNullOrWhiteSpace(directory) Then IO.Directory.CreateDirectory(directory)
+        Dim temporaryFile As String = IO.Path.Combine(directory,
+                                                       "." & IO.Path.GetFileName(target) & "." & Guid.NewGuid().ToString("N") & ".tmp")
+        Try
+            projectXml.Save(temporaryFile)
+            If IO.File.Exists(target) Then
+                IO.File.Replace(temporaryFile, target, Nothing, True)
+            Else
+                IO.File.Move(temporaryFile, target)
+            End If
+            Return True
+        Finally
+            If IO.File.Exists(temporaryFile) Then IO.File.Delete(temporaryFile)
+        End Try
+    End Function
+
+    Private Function LoadProjectFile(ByRef data As Backglass.Data, ByVal filename As String) As Boolean
+        If String.IsNullOrWhiteSpace(filename) OrElse Not IO.File.Exists(filename) Then Return False
+        Dim projectXml As New Xml.XmlDocument()
+        projectXml.Load(filename)
+        Return save.LoadData(data, projectXml, defaultArtworkPixelLighting:=True)
+    End Function
+
+    Private Function SaveProject(ByVal data As Backglass.Data,
+                                 Optional ByVal markClean As Boolean = True,
+                                 Optional ByVal outputFilename As String = "") As Boolean
         If data Is Nothing OrElse Not Object.ReferenceEquals(data, Backglass.currentData) Then Return False
 
-        Dim target As String = If(String.IsNullOrWhiteSpace(outputFilename), B2SProFileFor(data), B2SProFileName(IO.Path.GetFullPath(outputFilename)))
+        Dim target As String = If(String.IsNullOrWhiteSpace(outputFilename),
+                                  ProjectFileFor(data),
+                                  IO.Path.ChangeExtension(IO.Path.GetFullPath(outputFilename), B2SProjectFileExtension))
         If String.IsNullOrWhiteSpace(target) Then Return False
 
         Dim saveStartedUtc As DateTime = DateTime.UtcNow
-        TraceMotionPersistence("Saving B2S Pro file: " & target)
-        If Not coding.CreateB2SProFile(target) Then Return False
+        If Not WriteProjectFile(data, target) Then Return False
         If Not IO.File.Exists(target) OrElse IO.File.GetLastWriteTimeUtc(target) < saveStartedUtc.AddSeconds(-2) Then
-            TraceMotionPersistence("B2S Pro save could not be verified: " & target)
             Return False
         End If
 
@@ -1313,13 +1335,17 @@ Public Class formDesigner
         data.LoadedName = data.Name
         data.IsDirty = Not markClean
         recent.AddToRecentList(data, target)
-        TraceMotionPersistence("B2S Pro save verified: " & target)
         Return True
     End Function
 
 #Region "events"
 
     Private Sub formDesigner_Load(ByVal sender As Object, ByVal e As System.EventArgs) Handles Me.Load
+        ' The 'mini grill' authoring command is retired from the Designer UI.
+        ' Existing mini grill values still load, save, and export unchanged so
+        ' legacy backglasses keep their layout; only the command is hidden.
+        tsmiSetMiniGrillHeight.Visible = False
+        ToolStripSeparator26.Visible = False
         ' allow drag and drop
         Me.AllowDrop = True
         ' start app title and status bar
@@ -1617,10 +1643,9 @@ Public Class formDesigner
         saveSucceeded = False
         If data Is Nothing OrElse String.IsNullOrWhiteSpace(data.Name) Then Return
         Try
-            saveSucceeded = SaveB2SPro(data)
-            If Not saveSucceeded Then TraceMotionPersistence("Close B2S Pro save failed; keeping tab open")
+            saveSucceeded = SaveProject(data)
         Catch ex As Exception
-            TraceMotionPersistence("Close B2S Pro save failed; keeping tab open: " & ex.ToString())
+            ' The save failed; saveSucceeded stays False so the tab is kept open.
         End Try
     End Sub
 
@@ -1859,6 +1884,10 @@ Public Class formDesigner
             End Select
         End If
     End Sub
+    Private Sub formToolIllumination_SnippitSettingsRequested(ByVal sender As Object, ByVal e As EventArgs) Handles formToolIllumination.SnippitSettingsRequested
+        OpenSelectedObjectSettings()
+    End Sub
+
     Private Sub formToolIllumination_DataChanged(ByVal sender As Object, ByVal e As formToolIllumination.IlluminationEventArgs) Handles formToolIllumination.DataChanged
         If NoToolEvents Then Return
         If Backglass.currentTabPage IsNot Nothing Then
@@ -1903,10 +1932,6 @@ Public Class formDesigner
                     Backglass.currentTabPage.Illumination_SetLocation(e.Data)
                 Case B2SBackglassDesigner.formToolIllumination.eIlluminationDataType.Size
                     Backglass.currentTabPage.Illumination_SetSize(e.Data)
-                Case B2SBackglassDesigner.formToolIllumination.eIlluminationDataType.ZOrder
-                    Backglass.currentTabPage.Illumination_SetZOrder(e.Data)
-                Case B2SBackglassDesigner.formToolIllumination.eIlluminationDataType.SnippitInfo
-                    Backglass.currentTabPage.Illumination_SetSnippitInfo(e.Data)
             End Select
             ' refresh rom filter
             RefreshIDFilter()
@@ -1998,7 +2023,7 @@ Public Class formDesigner
     Private Sub Open_Click(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles tsmiOpen.Click, tsbOpen.Click
         Using filedialog As OpenFileDialog = New OpenFileDialog
             With filedialog
-                .Filter = "B2S Pro and directB2S backglass files (*.B2SPro;*.directb2s)|*.B2SPro;*.directb2s"
+                .Filter = "B2S project and backglass files (*.b2s;*.B2SPro;*.directb2s)|*.b2s;*.B2SPro;*.directb2s"
                 .FileName = String.Empty
                 .InitialDirectory = If(String.IsNullOrWhiteSpace(LatestImportDirectory), BackglassProjectsPath, LatestImportDirectory)
                 If .ShowDialog(Me) = DialogResult.OK Then
@@ -2016,7 +2041,7 @@ Public Class formDesigner
     Private Sub Save_Click(ByVal sender As System.Object, ByVal e As System.EventArgs) Handles tsmiSave.Click, tsbSave.Click
         If Backglass.currentTabPage IsNot Nothing Then
             Cursor.Current = Cursors.WaitCursor
-            SaveB2SPro(Backglass.currentData)
+            SaveProject(Backglass.currentData)
             Cursor.Current = Cursors.Default
         Else
             tsmiNew.PerformClick()
@@ -2026,17 +2051,17 @@ Public Class formDesigner
     Private Sub SaveAs_Click(sender As System.Object, e As System.EventArgs) Handles tsmiSaveAs.Click
         If Backglass.currentTabPage IsNot Nothing Then
             Using fileDialog As New SaveFileDialog()
-                fileDialog.Title = "Save B2S Pro As"
-                fileDialog.Filter = "B2S Pro backglass file (*.B2SPro)|*.B2SPro"
-                fileDialog.DefaultExt = B2SProFileExtension.TrimStart("."c)
+                fileDialog.Title = "Save B2S Project As"
+                fileDialog.Filter = "B2S project file (*.b2s)|*.b2s"
+                fileDialog.DefaultExt = B2SProjectFileExtension.TrimStart("."c)
                 fileDialog.AddExtension = True
-                fileDialog.FileName = If(String.IsNullOrWhiteSpace(Backglass.currentData.VSName), Backglass.currentData.Name, Backglass.currentData.VSName) & B2SProFileExtension
+                fileDialog.FileName = Backglass.currentData.Name & B2SProjectFileExtension
                 If Not String.IsNullOrWhiteSpace(Backglass.currentData.SourceFilePath) Then
                     fileDialog.InitialDirectory = IO.Path.GetDirectoryName(Backglass.currentData.SourceFilePath)
                 End If
                 If fileDialog.ShowDialog(Me) = DialogResult.OK Then
                     Cursor.Current = Cursors.WaitCursor
-                    SaveB2SPro(Backglass.currentData, True, fileDialog.FileName)
+                    SaveProject(Backglass.currentData, True, fileDialog.FileName)
                     Cursor.Current = Cursors.Default
                 End If
             End Using
@@ -2046,7 +2071,7 @@ Public Class formDesigner
         Dim originalIndex As Integer = B2STab.SelectedIndex
         For index As Integer = 0 To B2STab.TabPages.Count - 1
             B2STab.SelectedIndex = index
-            If Backglass.currentData IsNot Nothing Then SaveB2SPro(Backglass.currentData)
+            If Backglass.currentData IsNot Nothing Then SaveProject(Backglass.currentData)
         Next
         If originalIndex >= 0 AndAlso originalIndex < B2STab.TabPages.Count Then B2STab.SelectedIndex = originalIndex
     End Sub
@@ -2117,7 +2142,6 @@ Public Class formDesigner
         Dim menuItem As ToolStripMenuItem = TryCast(sender, ToolStripMenuItem)
         Dim entry As Recent.recentEntry = If(menuItem IsNot Nothing, TryCast(menuItem.Tag, Recent.recentEntry), Nothing)
         If entry IsNot Nothing AndAlso IO.File.Exists(entry.FileName) Then
-            TraceMotionPersistence("Recent clicked: " & entry.FileName)
             If IsSupportedBackglassFile(entry.FileName) Then
                 LoadBackglassFile(entry.FileName)
             End If
@@ -2143,32 +2167,9 @@ Public Class formDesigner
 
     Private copiedBulb As Illumination.BulbInfo = Nothing
 
-    ' Enhanced Edition 2.3 arrange commands. Created in code so existing localized
-    ' resource files remain untouched and older project files stay compatible.
-    Private tsmiArrange As ToolStripMenuItem
-    Private tsmiBringToFrontEnhanced As ToolStripMenuItem
-    Private tsmiMoveForwardEnhanced As ToolStripMenuItem
-    Private tsmiMoveBackwardEnhanced As ToolStripMenuItem
-    Private tsmiSendToBackEnhanced As ToolStripMenuItem
-
     Private Sub InitializeEnhancedEditMenu()
         tsmiPaste.ShortcutKeys = Keys.Control Or Keys.V
         tsmiPaste.ShowShortcutKeys = True
-
-        tsmiArrange = New ToolStripMenuItem("Arrange")
-        tsmiBringToFrontEnhanced = New ToolStripMenuItem("Bring to Front", Nothing, AddressOf BringToFrontEnhanced_Click)
-        tsmiMoveForwardEnhanced = New ToolStripMenuItem("Move Forward", Nothing, AddressOf MoveForwardEnhanced_Click)
-        tsmiMoveBackwardEnhanced = New ToolStripMenuItem("Move Backward", Nothing, AddressOf MoveBackwardEnhanced_Click)
-        tsmiSendToBackEnhanced = New ToolStripMenuItem("Send to Back", Nothing, AddressOf SendToBackEnhanced_Click)
-
-        tsmiBringToFrontEnhanced.ShortcutKeys = Keys.Control Or Keys.Shift Or Keys.OemCloseBrackets
-        tsmiMoveForwardEnhanced.ShortcutKeys = Keys.Control Or Keys.OemCloseBrackets
-        tsmiMoveBackwardEnhanced.ShortcutKeys = Keys.Control Or Keys.OemOpenBrackets
-        tsmiSendToBackEnhanced.ShortcutKeys = Keys.Control Or Keys.Shift Or Keys.OemOpenBrackets
-
-        tsmiArrange.DropDownItems.AddRange(New ToolStripItem() {
-            tsmiBringToFrontEnhanced, tsmiMoveForwardEnhanced,
-            tsmiMoveBackwardEnhanced, tsmiSendToBackEnhanced})
         AddHandler tsmiEdit.DropDownOpening, AddressOf EnhancedEdit_DropDownOpening
     End Sub
 
@@ -2180,6 +2181,13 @@ Public Class formDesigner
 
         target.LightPurpose = source.LightPurpose
         target.ArtworkPixelLighting = source.ArtworkPixelLighting
+        target.SeparateLightLayer = source.SeparateLightLayer
+        target.DynamicFrontLighting = source.DynamicFrontLighting
+        target.DynamicFrontShowLight = source.DynamicFrontShowLight
+        target.DynamicFrontTargetSnippetID = source.DynamicFrontTargetSnippetID
+        target.DynamicFrontTargetSnippetIDs.Clear()
+        target.DynamicFrontTargetSnippetIDs.AddRange(source.DynamicFrontTargetSnippetIDs)
+        target.DynamicFrontTargetSelectionDefined = source.DynamicFrontTargetSelectionDefined
         target.GlowSpread = source.GlowSpread
         target.GlowSoftness = source.GlowSoftness
         target.GlowIntensity = source.GlowIntensity
@@ -2187,6 +2195,11 @@ Public Class formDesigner
         target.LightDiffusion = source.LightDiffusion
         target.LightTemperature = source.LightTemperature
         target.LightRotationAngle = source.LightRotationAngle
+        target.TextBend = source.TextBend
+        target.TextVertical = source.TextVertical
+        target.TextPerspectiveDepth = source.TextPerspectiveDepth
+        target.TextPerspectiveLeftScale = source.TextPerspectiveLeftScale
+        target.TextPerspectiveRightScale = source.TextPerspectiveRightScale
         target.GlowBlendMode = source.GlowBlendMode
         target.GlowPreviewQuality = source.GlowPreviewQuality
         target.FlasherStyle = source.FlasherStyle
@@ -2208,11 +2221,18 @@ Public Class formDesigner
         target.ArtworkAdjustmentPasses = source.ArtworkAdjustmentPasses
         target.InFrontOfGlobalMask = source.InFrontOfGlobalMask
         target.GlobalMaskLayerExplicit = source.GlobalMaskLayerExplicit
-        target.LightBehindCanvas = source.LightBehindCanvas
         target.SelectionMaskData = source.SelectionMaskData
         target.SelectionTolerance = source.SelectionTolerance
         target.SelectionFeather = source.SelectionFeather
         target.IsIlluminatedImageDirty = True
+    End Sub
+
+    Private Shared Sub CopySnippetMaskRefinement(ByVal source As Illumination.SnippitInfo,
+                                                 ByVal target As Illumination.SnippitInfo)
+        If source Is Nothing OrElse target Is Nothing Then Return
+        target.MaskEdgeSoftness = source.MaskEdgeSoftness
+        target.MaskOutwardDiffusion = source.MaskOutwardDiffusion
+        target.MaskShiftEdge = source.MaskShiftEdge
     End Sub
 
     Private Sub EnhancedEdit_DropDownOpening(sender As Object, e As EventArgs)
@@ -2222,7 +2242,6 @@ Public Class formDesigner
         Dim hasDmdCopyWindow As Boolean = hasTab AndAlso IsDMDCopyWindowActive() AndAlso Backglass.currentTabPage.Mouse.IsDMDCopyAreaSelected
         Dim hasDmdCanvasImage As Boolean = hasTab AndAlso Backglass.currentTabPage.IsDMDCanvasImageSelected AndAlso Backglass.currentData.DMDImage IsNot Nothing
 
-        tsmiArrange.Enabled = hasBulb
         tsmiCut.Enabled = hasItem OrElse hasDmdCopyWindow OrElse hasDmdCanvasImage
         tsmiCopy.Enabled = hasBulb
         tsmiDelete.Enabled = hasItem OrElse hasDmdCopyWindow OrElse hasDmdCanvasImage
@@ -2309,59 +2328,6 @@ Public Class formDesigner
         Return Backglass.currentData.Bulbs
     End Function
 
-    Private Sub ArrangeSelectedBulb(mode As Integer)
-        If Backglass.currentTabPage Is Nothing OrElse Backglass.currentTabPage.Mouse.SelectedBulb Is Nothing Then Return
-        Dim bulbs As Illumination.BulbCollection = CurrentBulbCollection()
-        If bulbs Is Nothing OrElse bulbs.Count < 2 Then Return
-
-        Dim selected As Illumination.BulbInfo = Backglass.currentTabPage.Mouse.SelectedBulb
-        Dim ordered As New List(Of Illumination.BulbInfo)(bulbs)
-        ordered.Sort(Function(a, b) a.ZOrder.CompareTo(b.ZOrder))
-        Dim index As Integer = ordered.IndexOf(selected)
-        If index < 0 Then Return
-
-        Select Case mode
-            Case 0 ' send to back
-                ordered.RemoveAt(index)
-                ordered.Insert(0, selected)
-            Case 1 ' move backward
-                If index = 0 Then Return
-                ordered(index) = ordered(index - 1)
-                ordered(index - 1) = selected
-            Case 2 ' move forward
-                If index = ordered.Count - 1 Then Return
-                ordered(index) = ordered(index + 1)
-                ordered(index + 1) = selected
-            Case 3 ' bring to front
-                ordered.RemoveAt(index)
-                ordered.Add(selected)
-        End Select
-
-        For i As Integer = 0 To ordered.Count - 1
-            ordered(i).ZOrder = i
-        Next
-        Backglass.currentData.IsDirty = True
-        Backglass.currentTabPage.Invalidate()
-        Backglass.currentTabPage.RefreshIllumination()
-        UpdateStatusBar(Me, Backglass.currentTabPage)
-    End Sub
-
-    Private Sub BringToFrontEnhanced_Click(sender As Object, e As EventArgs)
-        ArrangeSelectedBulb(3)
-    End Sub
-
-    Private Sub MoveForwardEnhanced_Click(sender As Object, e As EventArgs)
-        ArrangeSelectedBulb(2)
-    End Sub
-
-    Private Sub MoveBackwardEnhanced_Click(sender As Object, e As EventArgs)
-        ArrangeSelectedBulb(1)
-    End Sub
-
-    Private Sub SendToBackEnhanced_Click(sender As Object, e As EventArgs)
-        ArrangeSelectedBulb(0)
-    End Sub
-
     Private Sub Cut_Click(sender As Object, e As EventArgs) Handles tsmiCut.Click
         If Backglass.currentTabPage Is Nothing Then Return
         If RemoveSelectedDMDCanvasImage(True) Then Return
@@ -2380,6 +2346,7 @@ Public Class formDesigner
             copiedBulb.Name = selectedBulb.Name
             copiedBulb.Text = selectedBulb.Text
             copiedBulb.TextAlignment = selectedBulb.TextAlignment
+            copiedBulb.TextVertical = selectedBulb.TextVertical
             copiedBulb.FontName = selectedBulb.FontName
             copiedBulb.FontSize = selectedBulb.FontSize
             copiedBulb.FontStyle = selectedBulb.FontStyle
@@ -2402,7 +2369,7 @@ Public Class formDesigner
             ' Copy all SnippitInfo properties
             copiedBulb.SnippitInfo = New Illumination.SnippitInfo
             copiedBulb.SnippitInfo.Brightness = selectedBulb.SnippitInfo.Brightness
-            copiedBulb.SnippitInfo.BehindCanvas = selectedBulb.SnippitInfo.BehindCanvas
+            CopySnippetMaskRefinement(selectedBulb.SnippitInfo, copiedBulb.SnippitInfo)
             copiedBulb.SnippitInfo.SnippitType = selectedBulb.SnippitInfo.SnippitType
             copiedBulb.SnippitInfo.SnippitMechID = selectedBulb.SnippitInfo.SnippitMechID
             copiedBulb.SnippitInfo.SnippitRotatingSteps = selectedBulb.SnippitInfo.SnippitRotatingSteps
@@ -2448,6 +2415,7 @@ Public Class formDesigner
             copiedBulb.Name = selectedBulb.Name
             copiedBulb.Text = selectedBulb.Text
             copiedBulb.TextAlignment = selectedBulb.TextAlignment
+            copiedBulb.TextVertical = selectedBulb.TextVertical
             copiedBulb.FontName = selectedBulb.FontName
             copiedBulb.FontSize = selectedBulb.FontSize
             copiedBulb.FontStyle = selectedBulb.FontStyle
@@ -2470,7 +2438,7 @@ Public Class formDesigner
             ' Copy all SnippitInfo properties
             copiedBulb.SnippitInfo = New Illumination.SnippitInfo
             copiedBulb.SnippitInfo.Brightness = selectedBulb.SnippitInfo.Brightness
-            copiedBulb.SnippitInfo.BehindCanvas = selectedBulb.SnippitInfo.BehindCanvas
+            CopySnippetMaskRefinement(selectedBulb.SnippitInfo, copiedBulb.SnippitInfo)
             copiedBulb.SnippitInfo.SnippitType = selectedBulb.SnippitInfo.SnippitType
             copiedBulb.SnippitInfo.SnippitMechID = selectedBulb.SnippitInfo.SnippitMechID
             copiedBulb.SnippitInfo.SnippitRotatingSteps = selectedBulb.SnippitInfo.SnippitRotatingSteps
@@ -2506,6 +2474,7 @@ Public Class formDesigner
             newBulb.Name = copiedBulb.Name
             newBulb.Text = copiedBulb.Text
             newBulb.TextAlignment = copiedBulb.TextAlignment
+            newBulb.TextVertical = copiedBulb.TextVertical
             newBulb.FontName = copiedBulb.FontName
             newBulb.FontSize = copiedBulb.FontSize
             newBulb.FontStyle = copiedBulb.FontStyle
@@ -2528,7 +2497,7 @@ Public Class formDesigner
             ' Paste all SnippitInfo properties
             newBulb.SnippitInfo = New Illumination.SnippitInfo
             newBulb.SnippitInfo.Brightness = copiedBulb.SnippitInfo.Brightness
-            newBulb.SnippitInfo.BehindCanvas = copiedBulb.SnippitInfo.BehindCanvas
+            CopySnippetMaskRefinement(copiedBulb.SnippitInfo, newBulb.SnippitInfo)
             newBulb.SnippitInfo.SnippitType = copiedBulb.SnippitInfo.SnippitType
             newBulb.SnippitInfo.SnippitMechID = copiedBulb.SnippitInfo.SnippitMechID
             newBulb.SnippitInfo.SnippitRotatingSteps = copiedBulb.SnippitInfo.SnippitRotatingSteps
@@ -3017,6 +2986,211 @@ Public Class formDesigner
             Backglass.currentTabPage.Illumination_AddBulb()
         End If
     End Sub
+
+    Private Sub GenerateInfinityLights_Click(ByVal sender As Object, ByVal e As EventArgs)
+        If Backglass.currentTabPage Is Nothing OrElse Backglass.currentData Is Nothing Then Return
+
+        Dim boundary As Illumination.BulbInfo = Backglass.currentTabPage.SelectedBulb
+        If boundary Is Nothing OrElse boundary.IsImageSnippit OrElse boundary.Size.Width < 40 OrElse boundary.Size.Height < 40 Then
+            MessageBox.Show(Me,
+                            "Add or select one regular light box and size it around the area where the infinity lights belong. That selected box defines the outer boundary.",
+                            "Generate Infinity Lights", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+
+        Dim boundaryRectangle As New Rectangle(boundary.Location, boundary.Size)
+        Dim background As Image = If(boundary.ParentForm = eParentForm.DMD, Backglass.currentData.DMDImage, Backglass.currentData.Image)
+        Dim selectionArtwork As Bitmap = Backglass.currentTabPage.CurrentPictureBox.CreateLayeredPreviewImageForBulbs(
+            New Generic.List(Of Illumination.BulbInfo) From {boundary}, Nothing)
+        Using selectionArtwork
+        Using editor As New formInfinityLights(boundaryRectangle, background, String.Empty, boundary, selectionArtwork)
+            If editor.ShowDialog(Me) <> DialogResult.OK Then Return
+            Dim infinitySettings As Illumination.BulbInfo = editor.SettingsBulb
+
+            Dim targetBulbs As Illumination.BulbCollection = If(boundary.ParentForm = eParentForm.DMD,
+                                                                 Backglass.currentData.DMDBulbs,
+                                                                 Backglass.currentData.Bulbs)
+            Dim groupNumber As Integer = 1
+            Dim groupName As String
+            Do
+                groupName = "Infinity Lights " & groupNumber.ToString()
+                groupNumber += 1
+            Loop While Backglass.currentData.Animations.Any(Function(item) item.Name.Equals(groupName, StringComparison.OrdinalIgnoreCase)) OrElse
+                       targetBulbs.Any(Function(item) item.Name.StartsWith(groupName & " Bulb ", StringComparison.OrdinalIgnoreCase))
+
+            Dim generatedIndex As Integer = 0
+            Dim generatedBulbs As New List(Of Illumination.BulbInfo)()
+            Dim alignedBulbCount As Integer = InfinityLightGenerator.PerimeterBulbCount(New Rectangle(Point.Empty, boundaryRectangle.Size), editor.Spacing)
+            Dim pictureAnimationPrefix As String = "PA_InfinityLights" & (groupNumber - 1).ToString() & "_"
+            Dim effectSettings As List(Of InfinityEffectSetting) = editor.Effects
+            Dim serializedSettings As String = editor.SerializeSettings()
+            Dim effectFrames As New List(Of List(Of Illumination.BulbInfo))()
+            Dim uniqueFrames As New Dictionary(Of String, Illumination.BulbInfo)(StringComparer.Ordinal)
+            Dim baseInterval As Integer = effectSettings(0).Speed
+            If editor.ShowAllBulbs Then
+                Dim baseBulb As New Illumination.BulbInfo() With {
+                    .Name = "InfinityLights" & (groupNumber - 1).ToString() & "_Base",
+                    .Location = boundaryRectangle.Location,
+                    .Size = boundaryRectangle.Size,
+                    .ParentForm = boundary.ParentForm,
+                    .IsImageSnippit = True,
+                    .Image = InfinityLightGenerator.CreateStaticBulbLayer(boundaryRectangle.Size, editor.Depth, editor.DepthInset,
+                                                                          alignedBulbCount, editor.BulbSize),
+                    .InitialState = 2,
+                    .Visible = True,
+                    .DualMode = boundary.DualMode,
+                    .ZOrder = boundary.ZOrder
+                }
+                CopyInfinityMaskSettings(infinitySettings, baseBulb)
+                baseBulb.SnippitInfo.Brightness = 100
+                baseBulb.SnippitInfo.InfinityLightsGroup = groupName
+                baseBulb.SnippitInfo.InfinityLightsSettings = serializedSettings
+                targetBulbs.Add(baseBulb)
+                generatedBulbs.Add(baseBulb)
+                Undo.AddEntry(New Undo.UndoEntry(Undo.Type.BulbAdded, baseBulb, boundary.ParentForm = eParentForm.DMD))
+            End If
+            For Each effectSetting As InfinityEffectSetting In effectSettings
+                baseInterval = InfinityLightGenerator.GreatestCommonDivisor(baseInterval, effectSetting.Speed)
+                Dim frames As New List(Of Illumination.BulbInfo)()
+                Dim animationFrameCount As Integer = InfinityLightGenerator.EffectFrameCount(effectSetting.Effect, editor.Depth, alignedBulbCount)
+                For phase As Integer = 0 To animationFrameCount - 1
+                    Dim renderedFrame As Bitmap = InfinityLightGenerator.CreateAnimatedFrameImage(boundaryRectangle.Size,
+                                                                                                   editor.Depth,
+                                                                                                   editor.DepthInset,
+                                                                                                   alignedBulbCount,
+                                                                                                   editor.BulbSize,
+                                                                                                   editor.Kelvin,
+                                                                                                   editor.BulbColor,
+                                                                                                   effectSetting.Effect,
+                                                                                                   phase,
+                                                                                                   animationFrameCount,
+                                                                                                   editor.RowsLit,
+                                                                                                   editor.EvenlySpacedLines,
+                                                                                                   editor.Brightness,
+                                                                                                   editor.ColorStrength,
+                                                                                                    False,
+                                                                                                    editor.GlowRadius,
+                                                                                                    editor.EdgeSoftness,
+                                                                                                    editor.OutwardDiffusion)
+                    Dim visualKey As String = InfinityLightGenerator.VisualDigest(renderedFrame)
+                    Dim existingFrame As Illumination.BulbInfo = Nothing
+                    If uniqueFrames.TryGetValue(visualKey, existingFrame) Then
+                        renderedFrame.Dispose()
+                        frames.Add(existingFrame)
+                        Continue For
+                    End If
+                    generatedIndex += 1
+                    Dim bulb As New Illumination.BulbInfo() With {
+                        .Name = pictureAnimationPrefix & generatedIndex.ToString("000"),
+                        .Location = boundaryRectangle.Location,
+                        .Size = boundaryRectangle.Size,
+                        .ParentForm = boundary.ParentForm,
+                        .IsImageSnippit = True,
+                        .Image = renderedFrame,
+                        .InitialState = 0,
+                        .Visible = True,
+                        .DualMode = boundary.DualMode,
+                        .ZOrder = boundary.ZOrder
+                    }
+                    CopyInfinityMaskSettings(infinitySettings, bulb)
+                    bulb.SnippitInfo.Brightness = 100
+                    bulb.SnippitInfo.InfinityLightsGroup = groupName
+                    bulb.SnippitInfo.InfinityLightsSettings = serializedSettings
+                    targetBulbs.Add(bulb)
+                    generatedBulbs.Add(bulb)
+                    frames.Add(bulb)
+                    uniqueFrames.Add(visualKey, bulb)
+                    Undo.AddEntry(New Undo.UndoEntry(Undo.Type.BulbAdded, bulb, boundary.ParentForm = eParentForm.DMD))
+                Next
+                effectFrames.Add(frames)
+            Next
+
+            If generatedBulbs.Count = 0 Then
+                For Each bulb As Illumination.BulbInfo In generatedBulbs
+                    targetBulbs.Remove(bulb)
+                    If bulb.Image IsNot Nothing Then bulb.Image.Dispose()
+                Next
+                MessageBox.Show(Me, "The selected area is too small for those bulb and depth settings.", "Generate Infinity Lights", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                Return
+            End If
+
+            targetBulbs.Remove(boundary)
+            Undo.AddEntry(New Undo.UndoEntry(Undo.Type.BulbRemoved, boundary))
+
+            Dim generatedAnimation As New Animation.AnimationHeader() With {
+                .Name = groupName,
+                .DualMode = boundary.DualMode,
+                .Interval = baseInterval,
+                .Loops = 0,
+                .IDJoin = editor.AnimationIDJoin,
+                .StartAnimationAtBackglassStartup = editor.StartAnimationAtBackglassStartup,
+                .LightsStateAtAnimationStart = Animation.AnimationHeader.eLightsStateAtAnimationStart.InvolvedLightsOff,
+                .LightsStateAtAnimationEnd = Animation.AnimationHeader.eLightsStateAtAnimationEnd.InvolvedLightsOff,
+                .AnimationStopBehaviour = Animation.AnimationHeader.eAnimationStopBehaviour.StopImmediatelly,
+                .BringToFront = False
+            }
+            BuildInfinityAnimationSteps(generatedAnimation, effectSettings, effectFrames, baseInterval)
+            Backglass.currentData.Animations.Add(generatedAnimation)
+            Backglass.currentData.IsDirty = True
+            Backglass.currentTabPage.Mouse.SelectedBulb = generatedBulbs(0)
+            Backglass.currentTabPage.RefreshIllumination()
+            Backglass.currentTabPage.Invalidate()
+            LoadToolIlluminationForm()
+        End Using
+        End Using
+    End Sub
+
+    Private Shared Sub BuildInfinityAnimationSteps(ByVal animation As Animation.AnimationHeader,
+                                                    ByVal effectSettings As List(Of InfinityEffectSetting),
+                                                    ByVal effectFrames As List(Of List(Of Illumination.BulbInfo)),
+                                                    ByVal baseInterval As Integer)
+        Dim playback As New List(Of KeyValuePair(Of Illumination.BulbInfo, Integer))()
+        For effectIndex As Integer = 0 To effectSettings.Count - 1
+            Dim intervalMultiplier As Integer = Math.Max(1, effectSettings(effectIndex).Speed \ baseInterval)
+            For cycle As Integer = 1 To effectSettings(effectIndex).Cycles
+                For Each frame As Illumination.BulbInfo In effectFrames(effectIndex)
+                    If playback.Count > 0 AndAlso Object.ReferenceEquals(playback(playback.Count - 1).Key, frame) Then
+                        Dim combinedWait As Integer = playback(playback.Count - 1).Value + intervalMultiplier
+                        playback(playback.Count - 1) = New KeyValuePair(Of Illumination.BulbInfo, Integer)(frame, combinedWait)
+                    Else
+                        playback.Add(New KeyValuePair(Of Illumination.BulbInfo, Integer)(frame, intervalMultiplier))
+                    End If
+                Next
+            Next
+        Next
+
+        animation.AnimationSteps.Clear()
+        For phase As Integer = 0 To playback.Count - 1
+            Dim previousPhase As Integer = If(phase = 0, playback.Count - 1, phase - 1)
+            Dim sameAsPrevious As Boolean = Object.ReferenceEquals(playback(phase).Key, playback(previousPhase).Key)
+            animation.AnimationSteps.Add(New Animation.AnimationStep() With {
+                .Step = phase + 1,
+                .On = playback(phase).Key.Name,
+                .WaitLoopsAfterOn = 0,
+                .Off = If(sameAsPrevious, String.Empty, playback(previousPhase).Key.Name),
+                .WaitLoopsAfterOff = playback(phase).Value
+            })
+        Next
+    End Sub
+
+    Private Shared Sub CopyInfinityMaskSettings(ByVal source As Illumination.BulbInfo,
+                                                 ByVal target As Illumination.BulbInfo)
+        If source Is Nothing OrElse target Is Nothing Then Return
+        target.SelectionMaskData = source.SelectionMaskData
+        target.SelectionTolerance = source.SelectionTolerance
+        target.SelectionFeather = source.SelectionFeather
+        target.MaskRadius = source.MaskRadius
+        target.MaskSmartRadius = source.MaskSmartRadius
+        target.MaskSmooth = source.MaskSmooth
+        target.MaskFeather = source.MaskFeather
+        target.MaskContrast = source.MaskContrast
+        target.MaskShiftEdge = source.MaskShiftEdge
+        target.GlowSpread = source.GlowSpread
+        target.GlowSoftness = source.GlowSoftness
+        target.GlowFalloff = source.GlowFalloff
+        target.InFrontOfGlobalMask = source.InFrontOfGlobalMask
+        target.GlobalMaskLayerExplicit = source.GlobalMaskLayerExplicit
+    End Sub
     Private Sub AddNewFlasher_Click(ByVal sender As Object, ByVal e As EventArgs)
         If Backglass.currentTabPage Is Nothing Then Return
 
@@ -3050,6 +3224,9 @@ Public Class formDesigner
         Backglass.currentTabPage.Invalidate()
         Backglass.currentTabPage.Update()
         LoadToolIlluminationForm()
+        ' The Layers row was added when the new object was selected, before it
+        ' became a text box; rebuild it so it shows as "Text Box", type Text.
+        If formToolLayers IsNot Nothing AndAlso Not formToolLayers.IsDisposed Then formToolLayers.RefreshLayers()
     End Sub
     Private Sub AddANewIlluminationSnippit_Click(sender As System.Object, e As System.EventArgs) Handles tsmiAddANewIlluminationSnippit.Click
         If Backglass.currentTabPage IsNot Nothing Then
@@ -3347,7 +3524,9 @@ Public Class formDesigner
     Private Sub CreateDirectAccessBackglassCodeFile_Click(sender As System.Object, e As System.EventArgs) Handles tsmiCreateDirectAccessBackglassCodeFile.Click
 
         If Backglass.currentTabPage IsNot Nothing Then
-            SaveB2SPro(Backglass.currentData)
+            If SaveProject(Backglass.currentData) Then
+                coding.CreateB2SProFile(RuntimeB2SProFileFor(Backglass.currentData))
+            End If
         End If
 
     End Sub
@@ -3468,35 +3647,8 @@ Public Class formDesigner
     End Sub
 
     Private Function EnsureB2SProHelpFile() As String
-        Const resourceName As String = "B2SProHelp.html"
-        Dim helpBytes As Byte()
-
-        Using resourceStream As Stream = Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName)
-            If resourceStream Is Nothing Then
-                Throw New InvalidOperationException("The embedded B2S Pro Help resource is missing.")
-            End If
-
-            Using buffer As New MemoryStream()
-                resourceStream.CopyTo(buffer)
-                helpBytes = buffer.ToArray()
-            End Using
-        End Using
-
-        Dim contentHash As String
-        Using sha256 = Security.Cryptography.SHA256.Create()
-            contentHash = BitConverter.ToString(sha256.ComputeHash(helpBytes)).Replace("-", String.Empty).Substring(0, 12)
-        End Using
-
-        Dim helpFolder As String = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                                "B2S Pro",
-                                                "Help")
-        Directory.CreateDirectory(helpFolder)
-
-        Dim helpFile As String = Path.Combine(helpFolder, "B2SProHelp-" & contentHash & ".html")
-        If Not File.Exists(helpFile) OrElse New FileInfo(helpFile).Length <> helpBytes.LongLength Then
-            File.WriteAllBytes(helpFile, helpBytes)
-        End If
-
+        Dim helpFile As String = Path.Combine(Application.StartupPath, "B2SProHelp.html")
+        If Not File.Exists(helpFile) Then Throw New FileNotFoundException("The B2S Pro Help file is missing.", helpFile)
         Return helpFile
     End Function
 
@@ -3509,35 +3661,8 @@ Public Class formDesigner
     End Sub
 
     Private Function EnsureOriginalB2SHelpFile() As String
-        Const resourceName As String = "B2SProHelp.chm"
-        Dim helpBytes As Byte()
-
-        Using resourceStream As Stream = Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName)
-            If resourceStream Is Nothing Then
-                Throw New InvalidOperationException("The embedded B2S Pro Help resource is missing.")
-            End If
-
-            Using buffer As New MemoryStream()
-                resourceStream.CopyTo(buffer)
-                helpBytes = buffer.ToArray()
-            End Using
-        End Using
-
-        Dim contentHash As String
-        Using sha256 = Security.Cryptography.SHA256.Create()
-            contentHash = BitConverter.ToString(sha256.ComputeHash(helpBytes)).Replace("-", String.Empty).Substring(0, 12)
-        End Using
-
-        Dim helpFolder As String = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                                "B2S Pro",
-                                                "Help")
-        Directory.CreateDirectory(helpFolder)
-
-        Dim helpFile As String = Path.Combine(helpFolder, "B2SProHelp-" & contentHash & ".chm")
-        If Not File.Exists(helpFile) OrElse New FileInfo(helpFile).Length <> helpBytes.LongLength Then
-            File.WriteAllBytes(helpFile, helpBytes)
-        End If
-
+        Dim helpFile As String = Path.Combine(Application.StartupPath, "B2SProHelp.chm")
+        If Not File.Exists(helpFile) Then Throw New FileNotFoundException("The original B2S Help file is missing.", helpFile)
         Return helpFile
     End Function
 
@@ -3558,15 +3683,21 @@ Public Class formDesigner
         LatestImportDirectory = IO.Path.GetDirectoryName(filename)
         SaveSettings()
         Try
-            coding.ImportBackglassFile(backglassdata, filename)
+            Dim extension As String = IO.Path.GetExtension(filename)
+            If extension.Equals(B2SProjectFileExtension, StringComparison.OrdinalIgnoreCase) OrElse
+               extension.Equals(B2SBackupFileExtension, StringComparison.OrdinalIgnoreCase) Then
+                LoadProjectFile(backglassdata, filename)
+            Else
+                coding.ImportBackglassFile(backglassdata, filename)
+            End If
             If backglassdata IsNot Nothing Then
                 Dim originalData As Backglass.Data = backglassdata
                 Dim recoveryFile As String = RecoveryFileFor(originalData, filename)
                 Dim recovered As Boolean = False
-                If IsB2SProRecoveryPath(recoveryFile) AndAlso IO.File.Exists(recoveryFile) Then
+                If IsB2SProjectRecoveryPath(recoveryFile) AndAlso IO.File.Exists(recoveryFile) Then
                     Try
                         Dim recoveryData As Backglass.Data = Nothing
-                        If coding.ImportBackglassFile(recoveryData, recoveryFile, preserveEmbeddedVSName:=True) AndAlso
+                        If LoadProjectFile(recoveryData, recoveryFile) AndAlso
                            recoveryData IsNot Nothing AndAlso
                            Not String.IsNullOrWhiteSpace(originalData.ProjectGUID) AndAlso
                            String.Equals(recoveryData.ProjectGUID, originalData.ProjectGUID, StringComparison.OrdinalIgnoreCase) Then
@@ -3897,8 +4028,17 @@ Public Class formDesigner
         Dim selected As Illumination.BulbInfo = Backglass.currentTabPage.SelectedBulb
         objectSettingsDialogOpen = True
         Try
+            If selected.IsImageSnippit AndAlso Not String.IsNullOrEmpty(selected.SnippitInfo.InfinityLightsSettings) Then
+                EditSelectedInfinityLights(selected)
+                Return
+            End If
             If selected.IsImageSnippit AndAlso selected.IlluMode <> Illumination.eIlluMode.Flasher Then
-                OpenSelectedSnippitProperties(selected)
+                Dim selectedSnippits = Backglass.currentTabPage.Mouse.SelectedItems.OfType(Of Illumination.BulbInfo)().Where(
+                    Function(item) item.IsImageSnippit AndAlso
+                                   item.IlluMode <> Illumination.eIlluMode.Flasher AndAlso
+                                   item.LightPurpose <> Illumination.eLightPurpose.Flasher AndAlso
+                                   String.IsNullOrEmpty(item.SnippitInfo.InfinityLightsSettings))
+                OpenSelectedSnippitProperties(selected, selectedSnippits)
                 Return
             End If
 
@@ -3912,8 +4052,20 @@ Public Class formDesigner
                 Return
             End If
 
-            ' Normal lights and artwork flashers use the full Light Settings dialog.
-            Dim selectedLights = Backglass.currentTabPage.Mouse.SelectedItems.OfType(Of Illumination.BulbInfo)().Where(Function(item) Not item.IsImageSnippit OrElse item.IlluMode = Illumination.eIlluMode.Flasher)
+            ' Normal lights and artwork flashers use the full Light Settings dialog,
+            ' but a mixed canvas selection must never apply one type's settings to
+            ' another type.
+            Dim selectedIsFlasher As Boolean = (selected.IlluMode = Illumination.eIlluMode.Flasher OrElse
+                                                 selected.LightPurpose = Illumination.eLightPurpose.Flasher)
+            Dim selectedLights = Backglass.currentTabPage.Mouse.SelectedItems.OfType(Of Illumination.BulbInfo)().Where(
+                Function(item)
+                    Dim itemIsFlasher As Boolean = (item.IlluMode = Illumination.eIlluMode.Flasher OrElse
+                                                    item.LightPurpose = Illumination.eLightPurpose.Flasher)
+                    If selectedIsFlasher Then Return itemIsFlasher
+                    Return Not item.IsImageSnippit AndAlso
+                           String.IsNullOrEmpty(item.Text) AndAlso
+                           Not itemIsFlasher
+                End Function)
             Using editor As New formLightDiffusionEditor(selected, selectedLights)
                 editor.ShowDialog(Me)
             End Using
@@ -3926,13 +4078,164 @@ Public Class formDesigner
         End Try
     End Sub
 
-    Private Sub OpenSelectedSnippitProperties(ByVal selected As Illumination.BulbInfo)
+    Private Sub EditSelectedInfinityLights(ByVal selected As Illumination.BulbInfo)
+        If selected Is Nothing OrElse Backglass.currentData Is Nothing OrElse Backglass.currentTabPage Is Nothing Then Return
+        Dim groupName As String = selected.SnippitInfo.InfinityLightsGroup
+        If String.IsNullOrEmpty(groupName) Then Return
+
+        Dim targetBulbs As Illumination.BulbCollection = If(selected.ParentForm = eParentForm.DMD,
+                                                             Backglass.currentData.DMDBulbs,
+                                                             Backglass.currentData.Bulbs)
+        Dim oldFrames As List(Of Illumination.BulbInfo) = targetBulbs.Where(
+            Function(item) item.IsImageSnippit AndAlso item.SnippitInfo.InfinityLightsGroup.Equals(groupName, StringComparison.OrdinalIgnoreCase)).ToList()
+        If oldFrames.Count = 0 Then Return
+
+        Dim infinityAnimation As Animation.AnimationHeader = Backglass.currentData.Animations.FirstOrDefault(
+            Function(item) item.Name.Equals(groupName, StringComparison.OrdinalIgnoreCase))
+
+        Dim boundaryRectangle As New Rectangle(selected.Location, selected.Size)
+        Dim background As Image = If(selected.ParentForm = eParentForm.DMD, Backglass.currentData.DMDImage, Backglass.currentData.Image)
+        Dim selectionArtwork As Bitmap = Backglass.currentTabPage.CurrentPictureBox.CreateLayeredPreviewImageForBulbs(oldFrames, Nothing)
+        Using selectionArtwork
+        Using editor As New formInfinityLights(boundaryRectangle, background, selected.SnippitInfo.InfinityLightsSettings, selected, selectionArtwork,
+                                               If(infinityAnimation Is Nothing, String.Empty, infinityAnimation.IDJoin),
+                                               If(infinityAnimation Is Nothing, True, infinityAnimation.StartAnimationAtBackglassStartup))
+            If editor.ShowDialog(Me) <> DialogResult.OK Then Return
+
+            Dim effectSettings As List(Of InfinityEffectSetting) = editor.Effects
+            Dim serializedSettings As String = editor.SerializeSettings()
+            Dim infinitySettings As Illumination.BulbInfo = editor.SettingsBulb
+            Dim alignedBulbCount As Integer = InfinityLightGenerator.PerimeterBulbCount(New Rectangle(Point.Empty, boundaryRectangle.Size), editor.Spacing)
+            Dim existingAnimationFrame As Illumination.BulbInfo = oldFrames.FirstOrDefault(
+                Function(item) item.Name.StartsWith("PA_", StringComparison.OrdinalIgnoreCase))
+            Dim existingAnimationName As String = If(existingAnimationFrame Is Nothing, selected.Name, existingAnimationFrame.Name)
+            Dim separator As Integer = existingAnimationName.LastIndexOf("_"c)
+            Dim pictureAnimationPrefix As String = If(separator >= 0, existingAnimationName.Substring(0, separator + 1), "PA_InfinityLightsEdit_")
+            Dim generatedIndex As Integer = 0
+            Dim replacementFrames As New List(Of Illumination.BulbInfo)()
+            Dim effectFrames As New List(Of List(Of Illumination.BulbInfo))()
+            Dim uniqueFrames As New Dictionary(Of String, Illumination.BulbInfo)(StringComparer.Ordinal)
+            Dim baseInterval As Integer = effectSettings(0).Speed
+
+            Try
+                If editor.ShowAllBulbs Then
+                    Dim baseFrame As New Illumination.BulbInfo() With {
+                        .Name = pictureAnimationPrefix.Substring(3).TrimEnd("_"c) & "_Base",
+                        .Location = boundaryRectangle.Location,
+                        .Size = boundaryRectangle.Size,
+                        .ParentForm = selected.ParentForm,
+                        .IsImageSnippit = True,
+                        .Image = InfinityLightGenerator.CreateStaticBulbLayer(boundaryRectangle.Size, editor.Depth, editor.DepthInset,
+                                                                              alignedBulbCount, editor.BulbSize),
+                        .InitialState = 2,
+                        .Visible = True,
+                        .DualMode = selected.DualMode,
+                        .ZOrder = selected.ZOrder
+                    }
+                    CopyInfinityMaskSettings(infinitySettings, baseFrame)
+                    baseFrame.SnippitInfo.Brightness = 100
+                    baseFrame.SnippitInfo.InfinityLightsGroup = groupName
+                    baseFrame.SnippitInfo.InfinityLightsSettings = serializedSettings
+                    replacementFrames.Add(baseFrame)
+                End If
+                For Each effectSetting As InfinityEffectSetting In effectSettings
+                    baseInterval = InfinityLightGenerator.GreatestCommonDivisor(baseInterval, effectSetting.Speed)
+                    Dim frames As New List(Of Illumination.BulbInfo)()
+                    Dim animationFrameCount As Integer = InfinityLightGenerator.EffectFrameCount(effectSetting.Effect, editor.Depth, alignedBulbCount)
+                    For phase As Integer = 0 To animationFrameCount - 1
+                        Dim renderedFrame As Bitmap = InfinityLightGenerator.CreateAnimatedFrameImage(boundaryRectangle.Size, editor.Depth, editor.DepthInset,
+                                                                                                      alignedBulbCount, editor.BulbSize, editor.Kelvin,
+                                                                                                      editor.BulbColor, effectSetting.Effect, phase,
+                                                                                                      animationFrameCount, editor.RowsLit,
+                                                                                                       editor.EvenlySpacedLines, editor.Brightness, editor.ColorStrength, False,
+                                                                                                       editor.GlowRadius, editor.EdgeSoftness, editor.OutwardDiffusion)
+                        Dim visualKey As String = InfinityLightGenerator.VisualDigest(renderedFrame)
+                        Dim existingFrame As Illumination.BulbInfo = Nothing
+                        If uniqueFrames.TryGetValue(visualKey, existingFrame) Then
+                            renderedFrame.Dispose()
+                            frames.Add(existingFrame)
+                            Continue For
+                        End If
+                        generatedIndex += 1
+                        Dim frame As New Illumination.BulbInfo() With {
+                            .Name = pictureAnimationPrefix & generatedIndex.ToString("000"),
+                            .Location = boundaryRectangle.Location,
+                            .Size = boundaryRectangle.Size,
+                            .ParentForm = selected.ParentForm,
+                            .IsImageSnippit = True,
+                            .Image = renderedFrame,
+                            .InitialState = 0,
+                            .Visible = True,
+                            .DualMode = selected.DualMode,
+                            .ZOrder = selected.ZOrder
+                        }
+                        CopyInfinityMaskSettings(infinitySettings, frame)
+                        frame.SnippitInfo.Brightness = 100
+                        frame.SnippitInfo.InfinityLightsGroup = groupName
+                        frame.SnippitInfo.InfinityLightsSettings = serializedSettings
+                        replacementFrames.Add(frame)
+                        frames.Add(frame)
+                        uniqueFrames.Add(visualKey, frame)
+                    Next
+                    effectFrames.Add(frames)
+                Next
+            Catch
+                For Each frame As Illumination.BulbInfo In replacementFrames
+                    If frame.Image IsNot Nothing Then frame.Image.Dispose()
+                Next
+                Throw
+            End Try
+
+            If replacementFrames.Count = 0 Then Return
+            For Each oldFrame As Illumination.BulbInfo In oldFrames
+                targetBulbs.Remove(oldFrame)
+                If oldFrame.Image IsNot Nothing Then oldFrame.Image.Dispose()
+            Next
+            For Each frame As Illumination.BulbInfo In replacementFrames
+                targetBulbs.Add(frame)
+            Next
+
+            If infinityAnimation Is Nothing Then
+                infinityAnimation = New Animation.AnimationHeader() With {
+                    .Name = groupName, .DualMode = selected.DualMode, .Loops = 0,
+                    .LightsStateAtAnimationStart = Animation.AnimationHeader.eLightsStateAtAnimationStart.InvolvedLightsOff,
+                    .LightsStateAtAnimationEnd = Animation.AnimationHeader.eLightsStateAtAnimationEnd.InvolvedLightsOff,
+                    .AnimationStopBehaviour = Animation.AnimationHeader.eAnimationStopBehaviour.StopImmediatelly
+                }
+                Backglass.currentData.Animations.Add(infinityAnimation)
+            End If
+            infinityAnimation.IDJoin = editor.AnimationIDJoin
+            infinityAnimation.StartAnimationAtBackglassStartup = editor.StartAnimationAtBackglassStartup
+            infinityAnimation.Interval = baseInterval
+            BuildInfinityAnimationSteps(infinityAnimation, effectSettings, effectFrames, baseInterval)
+
+            Backglass.currentData.IsDirty = True
+            Backglass.currentTabPage.Mouse.SelectedBulb = replacementFrames(0)
+            Backglass.currentTabPage.RefreshIllumination()
+            Backglass.currentTabPage.Invalidate()
+            LoadToolIlluminationForm()
+        End Using
+        End Using
+    End Sub
+
+    Private Sub OpenSelectedSnippitProperties(ByVal selected As Illumination.BulbInfo,
+                                              Optional ByVal multiSelection As IEnumerable(Of Illumination.BulbInfo) = Nothing)
         If selected Is Nothing OrElse Backglass.currentTabPage Is Nothing Then Return
+
+        Dim selectedSnippits As New Generic.List(Of Illumination.BulbInfo)()
+        If multiSelection IsNot Nothing Then
+            For Each candidate As Illumination.BulbInfo In multiSelection
+                If candidate IsNot Nothing AndAlso Not selectedSnippits.Contains(candidate) Then selectedSnippits.Add(candidate)
+            Next
+        End If
+        If Not selectedSnippits.Contains(selected) Then selectedSnippits.Insert(0, selected)
 
         Dim snippetName As String = selected.Name
         Dim snippetType As eSnippitType = selected.SnippitInfo.SnippitType
         Dim snippetBrightness As Integer = selected.SnippitInfo.Brightness
-        Dim snippetBehindCanvas As Boolean = selected.SnippitInfo.BehindCanvas
+        Dim snippetMaskEdgeSoftness As Integer = selected.SnippitInfo.MaskEdgeSoftness
+        Dim snippetMaskOutwardDiffusion As Integer = selected.SnippitInfo.MaskOutwardDiffusion
+        Dim snippetMaskShiftEdge As Integer = selected.SnippitInfo.MaskShiftEdge
         Dim zorder As Integer = selected.ZOrder
         Dim mechID As Integer = selected.SnippitInfo.SnippitMechID
         Dim rotatingSteps As Integer = selected.SnippitInfo.SnippitRotatingSteps
@@ -3949,21 +4252,25 @@ Public Class formDesigner
         Dim automaticRotationStopBehaviour As eSnippitRotationStopBehaviour = selected.SnippitInfo.AutomaticRotationStopBehaviour
 
         Using propertiesDialog As New formSnippitSettings()
-            If propertiesDialog.ShowDialog(Me, selected.ID, snippetName, snippetType, zorder, snippetBrightness, snippetBehindCanvas, mechID,
+            If propertiesDialog.ShowDialog(Me, selected.ID, snippetName, snippetType, zorder, snippetBrightness,
+                                           snippetMaskEdgeSoftness, snippetMaskOutwardDiffusion, snippetMaskShiftEdge, mechID,
                                            rotatingSteps, rotatingInterval, rotatingDirection,
                                            rotationStopping, automaticRotationEnabled,
                                            automaticRotationContinuous, automaticRotationTriggerID,
                                            automaticRotationTriggerType,
                                            automaticRotationSteps, automaticRotationInterval,
                                            automaticRotationDirection,
-                                           automaticRotationStopBehaviour) <> DialogResult.OK Then Return
+                                            automaticRotationStopBehaviour,
+                                            selectedSnippits) <> DialogResult.OK Then Return
         End Using
 
         Backglass.currentTabPage.Illumination_SetName(snippetName)
         Backglass.currentTabPage.Illumination_SetZOrder(zorder)
-        Backglass.currentTabPage.Illumination_SetSnippitInfo(New Illumination.SnippitInfo With {
+        Dim updatedInfo As New Illumination.SnippitInfo With {
             .Brightness = snippetBrightness,
-            .BehindCanvas = snippetBehindCanvas,
+            .MaskEdgeSoftness = snippetMaskEdgeSoftness,
+            .MaskOutwardDiffusion = snippetMaskOutwardDiffusion,
+            .MaskShiftEdge = snippetMaskShiftEdge,
             .SnippitType = snippetType,
             .SnippitMechID = mechID,
             .SnippitRotatingSteps = rotatingSteps,
@@ -3978,7 +4285,37 @@ Public Class formDesigner
             .AutomaticRotationInterval = automaticRotationInterval,
             .AutomaticRotationDirection = automaticRotationDirection,
             .AutomaticRotationStopBehaviour = automaticRotationStopBehaviour
-        })
+        }
+        Backglass.currentTabPage.Illumination_SetSnippitInfo(updatedInfo)
+
+        ' Name and Z layer identify each placed object, so they remain individual.
+        ' Apply only the shared fields exposed by this dialog to the other selected
+        ' snippets, preserving their pivot, physics, motion, and external settings.
+        For Each candidate As Illumination.BulbInfo In selectedSnippits
+            If Object.ReferenceEquals(candidate, selected) Then Continue For
+            With candidate.SnippitInfo
+                .Brightness = updatedInfo.Brightness
+                .MaskEdgeSoftness = updatedInfo.MaskEdgeSoftness
+                .MaskOutwardDiffusion = updatedInfo.MaskOutwardDiffusion
+                .MaskShiftEdge = updatedInfo.MaskShiftEdge
+                .SnippitType = updatedInfo.SnippitType
+                .SnippitMechID = updatedInfo.SnippitMechID
+                .SnippitRotatingSteps = updatedInfo.SnippitRotatingSteps
+                .SnippitRotatingInterval = updatedInfo.SnippitRotatingInterval
+                .SnippitRotatingDirection = updatedInfo.SnippitRotatingDirection
+                .SnippitRotatingStopBehaviour = updatedInfo.SnippitRotatingStopBehaviour
+                .AutomaticRotationEnabled = updatedInfo.AutomaticRotationEnabled
+                .AutomaticRotationContinuous = updatedInfo.AutomaticRotationContinuous
+                .AutomaticRotationTriggerID = updatedInfo.AutomaticRotationTriggerID
+                .AutomaticRotationTriggerType = updatedInfo.AutomaticRotationTriggerType
+                .AutomaticRotationSteps = updatedInfo.AutomaticRotationSteps
+                .AutomaticRotationInterval = updatedInfo.AutomaticRotationInterval
+                .AutomaticRotationDirection = updatedInfo.AutomaticRotationDirection
+                .AutomaticRotationStopBehaviour = updatedInfo.AutomaticRotationStopBehaviour
+            End With
+            candidate.IsIlluminatedImageDirty = True
+        Next
+        Backglass.currentTabPage.BackglassData.IsDirty = True
 
         Backglass.currentTabPage.RefreshIllumination()
         Backglass.currentTabPage.Invalidate()
@@ -3986,21 +4323,6 @@ Public Class formDesigner
         If formToolLayers IsNot Nothing AndAlso Not formToolLayers.IsDisposed Then formToolLayers.RefreshLayers()
     End Sub
 
-    Public Sub OpenSelectedIlluminationSettings(ByVal openSnippitDialog As Boolean)
-        CheckToolIlluminationForm()
-        LoadToolIlluminationForm()
-        ShowToolIlluminationForm()
-
-        If formToolIllumination.WindowState = FormWindowState.Minimized Then
-            formToolIllumination.WindowState = FormWindowState.Normal
-        End If
-        formToolIllumination.BringToFront()
-        formToolIllumination.Activate()
-
-        If openSnippitDialog AndAlso formToolIllumination.btnSnippitSettings.Enabled Then
-            formToolIllumination.BeginInvoke(New MethodInvoker(Sub() formToolIllumination.btnSnippitSettings.PerformClick()))
-        End If
-    End Sub
     Private Sub LoadToolIlluminationForm()
         NoToolEvents = True
         If formToolIllumination IsNot Nothing Then
@@ -4046,24 +4368,7 @@ Public Class formDesigner
                     formToolIllumination.txtSizeHeight.Text = .Size.Height.ToString()
                     formToolIllumination.ignoreChange = False
 
-                    formToolIllumination.ZOrder = .ZOrder
                     formToolIllumination.IsSnippit = .IsImageSnippit
-                    formToolIllumination.SnippitType = .SnippitInfo.SnippitType
-                    formToolIllumination.SnippitBrightness = .SnippitInfo.Brightness
-                    formToolIllumination.SnippitBehindCanvas = .SnippitInfo.BehindCanvas
-                    formToolIllumination.SnippitMechID = .SnippitInfo.SnippitMechID
-                    formToolIllumination.SnippitRotatingSteps = .SnippitInfo.SnippitRotatingSteps
-                    formToolIllumination.SnippitRotatingInterval = .SnippitInfo.SnippitRotatingInterval
-                    formToolIllumination.SnippitRotatingDirection = .SnippitInfo.SnippitRotatingDirection
-                    formToolIllumination.SnippitRotatingStopBehaviour = .SnippitInfo.SnippitRotatingStopBehaviour
-                    formToolIllumination.AutomaticRotationEnabled = .SnippitInfo.AutomaticRotationEnabled
-                    formToolIllumination.AutomaticRotationContinuous = .SnippitInfo.AutomaticRotationContinuous
-                    formToolIllumination.AutomaticRotationTriggerID = .SnippitInfo.AutomaticRotationTriggerID
-                    formToolIllumination.AutomaticRotationTriggerType = .SnippitInfo.AutomaticRotationTriggerType
-                    formToolIllumination.AutomaticRotationSteps = .SnippitInfo.AutomaticRotationSteps
-                    formToolIllumination.AutomaticRotationInterval = .SnippitInfo.AutomaticRotationInterval
-                    formToolIllumination.AutomaticRotationDirection = .SnippitInfo.AutomaticRotationDirection
-                    formToolIllumination.AutomaticRotationStopBehaviour = .SnippitInfo.AutomaticRotationStopBehaviour
                 End With
             Else
                 formToolIllumination.txtName.Text = ""
@@ -4084,7 +4389,6 @@ Public Class formDesigner
                 formToolIllumination.txtIlluminationText.Text = ""
                 formToolIllumination.rbAlignCenter.Checked = True
                 formToolIllumination.MyFont = Nothing
-                formToolIllumination.ZOrder = 0
                 formToolIllumination.IsSnippit = False
 
                 formToolIllumination.ignoreChange = True
@@ -4242,10 +4546,6 @@ Public Class formDesigner
         End If
     End Sub
 
-    Private Sub TraceMotionPersistence(ByVal message As String)
-        Debug.WriteLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") & " | " & message)
-    End Sub
-
     Private Sub IDTester_Click(sender As Object, e As EventArgs)
         If Backglass.currentData Is Nothing OrElse Backglass.currentTabPage Is Nothing Then
             MessageBox.Show(Me, "Open a backglass first so the ID tester can find its table.", "ID Tester", MessageBoxButtons.OK, MessageBoxIcon.Information)
@@ -4336,3 +4636,4 @@ Public Class formDesigner
 
 
 End Class
+

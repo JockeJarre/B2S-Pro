@@ -3,14 +3,22 @@ Imports System.Collections.Generic
 Imports System.Diagnostics
 Imports System.Drawing
 Imports System.Drawing.Drawing2D
-Imports System.Drawing.Imaging
 Imports System.IO
-Imports System.Threading.Tasks
 Imports System.Windows.Forms
 
 Public Class B2SPictureBox
 
     Inherits B2SBaseBox
+
+    Public NotInheritable Class SparseAnimationTile
+        Public ReadOnly Image As Bitmap
+        Public ReadOnly Offset As Point
+
+        Public Sub New(ByVal image As Bitmap, ByVal offset As Point)
+            Me.Image = image
+            Me.Offset = offset
+        End Sub
+    End Class
 
     Public Enum ePictureBoxType
         StandardImage = 0
@@ -82,6 +90,65 @@ Public Class B2SPictureBox
     Public Property ZOrder() As Integer = 0
 
     Public Property IsImageSnippit() As Boolean = False
+    Public Property ArtworkPixelLighting() As Boolean = False
+    Public Property SeparateLightLayer() As Boolean = False
+    Private sparseAnimationTilesValue As Generic.List(Of SparseAnimationTile) = Nothing
+    Private sparseAnimationSourceSizeValue As Size = Size.Empty
+
+    Public ReadOnly Property HasSparseAnimationFrame As Boolean
+        Get
+            Return sparseAnimationTilesValue IsNot Nothing AndAlso sparseAnimationTilesValue.Count > 0 AndAlso
+                   sparseAnimationSourceSizeValue.Width > 0 AndAlso sparseAnimationSourceSizeValue.Height > 0
+        End Get
+    End Property
+
+    Public ReadOnly Property SparseAnimationTiles As Generic.List(Of SparseAnimationTile)
+        Get
+            Return sparseAnimationTilesValue
+        End Get
+    End Property
+
+    Public Sub SetSparseAnimationFrame(ByVal tiles As Generic.List(Of SparseAnimationTile), ByVal sourceSize As Size)
+        DisposeSparseAnimationFrame()
+        sparseAnimationTilesValue = tiles
+        sparseAnimationSourceSizeValue = sourceSize
+    End Sub
+
+    Public Function SparseAnimationTileBounds(ByVal tile As SparseAnimationTile) As RectangleF
+        If tile Is Nothing OrElse tile.Image Is Nothing OrElse sparseAnimationSourceSizeValue.Width <= 0 OrElse
+           sparseAnimationSourceSizeValue.Height <= 0 Then Return RectangleF.Empty
+        Dim scaleX As Single = Me.RectangleF.Width / sparseAnimationSourceSizeValue.Width
+        Dim scaleY As Single = Me.RectangleF.Height / sparseAnimationSourceSizeValue.Height
+        Return New RectangleF(Me.RectangleF.Left + tile.Offset.X * scaleX,
+                              Me.RectangleF.Top + tile.Offset.Y * scaleY,
+                              tile.Image.Width * scaleX,
+                              tile.Image.Height * scaleY)
+    End Function
+
+    Private Sub DisposeSparseAnimationFrame()
+        If sparseAnimationTilesValue IsNot Nothing Then
+            For Each tile As SparseAnimationTile In sparseAnimationTilesValue
+                If tile IsNot Nothing AndAlso tile.Image IsNot Nothing Then tile.Image.Dispose()
+            Next
+            sparseAnimationTilesValue.Clear()
+            sparseAnimationTilesValue = Nothing
+        End If
+        sparseAnimationSourceSizeValue = Size.Empty
+    End Sub
+    Public Property DynamicFrontLighting() As Boolean = False
+    Public Property DynamicFrontShowLight() As Boolean = False
+    Public Property DynamicFrontTargetSnippetID() As Integer = 0
+    Public ReadOnly DynamicFrontTargetSnippetIDs As New Generic.HashSet(Of Integer)()
+    Public Property DynamicFrontTargetSelectionDefined() As Boolean = False
+    Public Property DynamicFrontLightField() As Image = Nothing
+    Public Property DynamicLightExposure() As Integer = 100
+    Public Property DynamicLightColor() As Color = Color.White
+    Public Property DynamicFlasherStyle() As Integer = 1
+    Public Property DynamicSaturation() As Integer = 100
+    Public Property DynamicHighlightProtection() As Integer = 0
+    Public Property DynamicDarkAreaLift() As Integer = 0
+    Public Property DynamicTransmissionContrast() As Integer = 140
+    Public Property DynamicLightTemperature() As Integer = 4000
     Public Property PreservePhysicsArtworkAspect() As Boolean = False
     Public Property PreservePhysicsArtworkArea() As Boolean = False
     Public Property HasFullResolutionSnippet() As Boolean = False
@@ -123,13 +190,89 @@ Public Class B2SPictureBox
     Public Property PivotMoveDuration() As Integer = 80
     Public Property PivotRandomStrength As Single = 0.0F
     Public Property PivotAutomaticOscillation() As Boolean = False
+    Public Property PivotPhysicsEnabled() As Boolean = False
+    Public Property PivotPhysicsWeight() As Single = 1.0F
+    Public Property PivotPhysicsFriction() As Single = 1.25F
+    Public Property PivotPhysicsGrip() As Single = 0.5F
+    Public Property PivotPhysicsResponseMode() As Integer = 0
+    Public Property PivotPhysicsKnockdownAngle() As Single = 90.0F
+    Public Property PivotPhysicsKnockdownDuration() As Integer = 180
+    Public Property PivotPhysicsResetDelay() As Integer = 1000
+    ' Optional counterweight of a free-spin physics pivot: offset of the weight
+    ' from the hinge in the unrotated authored image, and gravity strength.
+    Public Property PivotWeightEnabled() As Boolean = False
+    Public Property PivotWeightArm() As PointF = PointF.Empty
+    Public Property PivotWeightStrength() As Single = 50.0F
+    Public Property PhysicsCollisionMaskAlpha() As Byte()
+    Public Property PhysicsCollisionMaskSize() As Size = Size.Empty
+    Public Property PhysicsCollisionContour() As PointF()
+    Public Property PhysicsAngularVelocity() As Single = 0.0F
     Private pivotAutomaticActive As Boolean = False
+
+    ' Reverse trigger: rest while the trigger is on, move up while it is off.
+    Public Property PivotTriggerReverse() As Boolean = False
+
+    ' Positions (B2S Pro only, PivotPositions attribute): a disc that turns on
+    ' its pivot to one of PivotPositionCount evenly spaced positions. Trigger
+    ' PivotPositionFirstID + k turning on sends it forward to position k + 1.
+    ' 0 = not used, every other pivot behaves exactly as before.
+    Public Property PivotPositionCount() As Integer = 0
+    Public Property PivotPositionFirstID() As Integer = 0
+    ' 1 = clockwise, -1 = counter-clockwise.
+    Public Property PivotPositionDirection() As Integer = 1
+    Private pivotPositionCurrent As Integer = 0
+    Private pivotPositionAngle As Single = 0.0F
+    ' Arc (PivotPositionArc="1"): the first ID sits at PivotPositionArcStart, the
+    ' last at PivotPositionArcEnd, the rest evenly between; the pointer moves
+    ' straight to each position, either way. False = the full-turn disc above.
+    Public Property PivotPositionArc() As Boolean = False
+    Public Property PivotPositionArcStart() As Single = 0.0F
+    Public Property PivotPositionArcEnd() As Single = 0.0F
+
+    ' Starts the disc at the position its artwork shows (1-based), unturned.
+    Public Sub InitializePivotPositions(ByVal drawnPosition As Integer)
+        If PivotPositionCount < 2 Then Return
+        pivotPositionCurrent = Math.Max(0, Math.Min(PivotPositionCount - 1, drawnPosition - 1))
+        pivotPositionAngle = 0.0F
+        RotationAngle = 0.0F
+    End Sub
+
+    Public Sub SetPivotPositionTrigger(ByVal id As Integer, ByVal enabled As Boolean)
+        If Me.Parent IsNot Nothing AndAlso Me.Parent.IsHandleCreated AndAlso Me.Parent.InvokeRequired Then
+            Me.Parent.BeginInvoke(New MethodInvoker(Sub() SetPivotPositionTrigger(id, enabled)))
+            Return
+        End If
+        ' Only a trigger turning on moves the disc; off commands leave it where it is.
+        If Not enabled OrElse PivotPositionCount < 2 Then Return
+        Dim index As Integer = id - PivotPositionFirstID
+        If index < 0 OrElse index >= PivotPositionCount Then Return
+        If PivotPositionArc Then
+            pivotPositionCurrent = index
+            pivotPositionAngle = PivotPositionArcStart + (PivotPositionArcEnd - PivotPositionArcStart) * index / (PivotPositionCount - 1)
+            SetPivotRotationTarget(pivotPositionAngle, PivotMoveDuration)
+            Return
+        End If
+        ' Always turn forward, like a motor-driven wheel. The same position
+        ' reported again does not move it.
+        Dim forward As Integer = ((index - pivotPositionCurrent) Mod PivotPositionCount + PivotPositionCount) Mod PivotPositionCount
+        If forward = 0 Then Return
+        pivotPositionCurrent = index
+        ' Keep the running angle small; whole turns look the same.
+        If Math.Abs(pivotPositionAngle) >= 3600.0F Then
+            Dim turns As Single = CSng(Math.Truncate(pivotPositionAngle / 360.0F)) * 360.0F
+            pivotPositionAngle -= turns
+            RotationAngle -= turns
+        End If
+        pivotPositionAngle += If(PivotPositionDirection < 0, -1.0F, 1.0F) * forward * 360.0F / PivotPositionCount
+        SetPivotRotationTarget(pivotPositionAngle, PivotMoveDuration)
+    End Sub
 
     Public Sub SetPivotTriggerState(ByVal enabled As Boolean)
         If Me.Parent IsNot Nothing AndAlso Me.Parent.IsHandleCreated AndAlso Me.Parent.InvokeRequired Then
             Me.Parent.BeginInvoke(New MethodInvoker(Sub() SetPivotTriggerState(enabled)))
             Return
         End If
+        If PivotTriggerReverse Then enabled = Not enabled
         If PivotAutomaticOscillation Then
             If enabled = pivotAutomaticActive Then Return
             pivotAutomaticActive = enabled
@@ -144,7 +287,53 @@ Public Class B2SPictureBox
     Public Property RotationPivotY() As Single = 0.5F
     Public Property RotationTipX() As Single = 0.9F
     Public Property RotationTipY() As Single = 0.5F
-    Public Property BehindCanvas() As Boolean = False
+
+    Public Sub ConfigurePhysicsCollisionOutline(ByVal source As Image)
+        PhysicsCollisionMaskAlpha = Nothing
+        PhysicsCollisionMaskSize = Size.Empty
+        PhysicsCollisionContour = Nothing
+        If source Is Nothing OrElse Me.Width <= 0 OrElse Me.Height <= 0 Then Return
+
+        Dim maskWidth As Integer = Math.Max(1, Math.Min(512, Me.Width))
+        Dim maskHeight As Integer = Math.Max(1, Math.Min(512, Me.Height))
+        Dim alpha(maskWidth * maskHeight - 1) As Byte
+        Dim hasSolid As Boolean = False
+
+        Using bitmap As New Bitmap(maskWidth, maskHeight, Imaging.PixelFormat.Format32bppArgb)
+            Using graphics As Graphics = Graphics.FromImage(bitmap)
+                graphics.CompositingMode = CompositingMode.SourceCopy
+                graphics.CompositingQuality = CompositingQuality.HighQuality
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality
+                graphics.Clear(Color.Transparent)
+                graphics.DrawImage(source, New Rectangle(0, 0, maskWidth, maskHeight))
+            End Using
+
+            Dim data As Imaging.BitmapData = bitmap.LockBits(New Rectangle(0, 0, maskWidth, maskHeight),
+                                                              Imaging.ImageLockMode.ReadOnly,
+                                                              Imaging.PixelFormat.Format32bppArgb)
+            Try
+                Dim row(maskWidth * 4 - 1) As Byte
+                For y As Integer = 0 To maskHeight - 1
+                    Runtime.InteropServices.Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length)
+                    For x As Integer = 0 To maskWidth - 1
+                        Dim value As Byte = If(row(x * 4 + 3) > 0, CByte(255), CByte(0))
+                        alpha(y * maskWidth + x) = value
+                        If value <> 0 Then hasSolid = True
+                    Next
+                Next
+            Finally
+                bitmap.UnlockBits(data)
+            End Try
+        End Using
+
+        If hasSolid Then
+            PhysicsCollisionMaskAlpha = alpha
+            PhysicsCollisionMaskSize = New Size(maskWidth, maskHeight)
+            PhysicsCollisionContour = B2SData.BuildPhysicsContour(
+                alpha, maskWidth, maskHeight, RotationPivotX, RotationPivotY)
+        End If
+    End Sub
     ' Zero preserves the legacy behavior where visibility follows the trigger state.
     Public Property FlasherPulseDuration() As Integer = 0
     Public Property MotionPathDuration() As Integer = 3000
@@ -204,11 +393,6 @@ Public Class B2SPictureBox
             Return _motionPathExitPoints
         End Get
     End Property
-    Public ReadOnly Property IsMotionPathActive() As Boolean
-        Get
-            Return motionPathTimer IsNot Nothing AndAlso (motionPathTimer.Enabled OrElse motionPathPaused)
-        End Get
-    End Property
     Public ReadOnly Property MotionPathArrivalSpeed() As Single
         Get
             Return _motionPathArrivalSpeed
@@ -252,11 +436,6 @@ Public Class B2SPictureBox
                    Math.Abs(source.Height - Me.RectangleF.Height) > 0.5F
         End Get
     End Property
-    Public ReadOnly Property IsMotionPathSequenceSourceVisible() As Boolean
-        Get
-            Return HasPersistentMotionPathSource AndAlso motionPathSequenceSourceVisible
-        End Get
-    End Property
     Public Event MotionPathCompleted As EventHandler
     Public Event MotionPathLaunchSegmentCompleted As EventHandler
     Public Event MotionPathSourceRespawnCompleted As EventHandler
@@ -268,13 +447,10 @@ Public Class B2SPictureBox
     Private nativeRotationCommandedOn As Boolean = False
     Private nativeRotationProgress As Single = 0.0F
     Private nativeRotationClock As New Stopwatch()
-    Private nativeSlowDownSteps As Integer = 0
+    Private nativeSlowDownSteps As Double = 0.0
     Private nativeRunTillEnd As Boolean = False
     Private nativeRunToFirstStep As Boolean = False
-    Private nativeRotationSource As Image = Nothing
-    Private nativeRotationFrames As List(Of Image) = Nothing
-    Private nativeFrameGeneration As Integer = 0
-    Private nativeFrameIndex As Integer = -1
+    Private Const NativeRotationRefreshInterval As Integer = 16
     Private motionPathTimer As Timer
     Private troughCollisionTimer As Timer
     Private troughCollisionClock As New Stopwatch()
@@ -295,6 +471,10 @@ Public Class B2SPictureBox
     Private physicsPivotElapsed As Double
     Private physicsPivotMoving As Boolean
     Private physicsPivotNeedsRedraw As Boolean
+    Private physicsResponseState As Integer
+    Private physicsResponseElapsed As Double
+    Private physicsResponseStartAngle As Single
+    Private physicsResponseRestAngle As Single
     Friend Property PhysicsPreviousAngle As Single
     Private motionPathClock As New Stopwatch()
     Private ReadOnly _motionPathPoints As New List(Of PointF)()
@@ -326,173 +506,15 @@ Public Class B2SPictureBox
     Private motionPathExternalEndVelocity As PointF = PointF.Empty
     Private motionPathExternalLastVelocity As PointF = PointF.Empty
     Private _motionPathArrivalSpeed As Single = 0.0F
-    Private nativePreparingWidth As Integer = 0
-    Private nativePreparingHeight As Integer = 0
-    Private nativePreparationDispatch As TaskCompletionSource(Of Boolean)
-    Public ReadOnly Property NativeRotationFramePlayback As Boolean
-        Get
-            Return nativeRotationFrames IsNot Nothing AndAlso nativeRotationFrames.Count > 0
-        End Get
-    End Property
-
-    Public Sub PrepareNativeRotationFrames()
-        ' Automatic pivots rotate the original image continuously around a saved
-        ' hinge; the discrete native frame cache would replace it with a
-        ' pre-scaled frame and reset its live rotation angle.
-        If Not NativeRotation OrElse PivotAutomaticOscillation OrElse
-           PictureBoxType = ePictureBoxType.MechRotatingImage OrElse nativeRotationSource Is Nothing Then Return
-        Dim targetWidth As Integer = Math.Max(1, CInt(Math.Round(Me.RectangleF.Width)))
-        Dim targetHeight As Integer = Math.Max(1, CInt(Math.Round(Me.RectangleF.Height)))
-        If targetWidth <= 1 AndAlso Me.Width > 1 Then targetWidth = Me.Width
-        If targetHeight <= 1 AndAlso Me.Height > 1 Then targetHeight = Me.Height
-        If nativeRotationFrames IsNot Nothing AndAlso nativeRotationFrames.Count > 0 AndAlso
-           nativeRotationFrames(0).Width = targetWidth AndAlso nativeRotationFrames(0).Height = targetHeight Then Return
-        ' A worker cannot clear UI-owned dimensions when dispatch fails. Its
-        ' per-attempt result lets the next UI request release only that attempt.
-        If nativePreparationDispatch IsNot Nothing AndAlso nativePreparationDispatch.Task.IsCompleted AndAlso
-           Not nativePreparationDispatch.Task.Result Then
-            nativePreparingWidth = 0
-            nativePreparingHeight = 0
-            nativePreparationDispatch = Nothing
-        End If
-        If nativePreparingWidth = targetWidth AndAlso nativePreparingHeight = targetHeight Then Return
-
-        If nativeRotationFrames IsNot Nothing Then
-            _BackgroundImage = nativeRotationSource
-            DisposeNativeRotationFrames(nativeRotationFrames)
-            nativeRotationFrames = Nothing
-            nativeFrameIndex = -1
-        End If
-
-        nativeFrameGeneration += 1
-        Dim generation As Integer = nativeFrameGeneration
-        ' Bound the cache by both frame count and total decoded pixels. This
-        ' keeps a mistakenly selected full-screen layer from allocating an
-        ' unbounded collection of large bitmaps.
-        Dim requestedFrames As Integer = Math.Max(4, Math.Min(60, NativeRotationSteps))
-        Dim targetPixels As Long = Math.Max(1L, CLng(targetWidth) * targetHeight)
-        Dim memoryBoundFrames As Integer = CInt(Math.Max(4L, 50000000L \ targetPixels))
-        Dim frameCount As Integer = Math.Min(requestedFrames, memoryBoundFrames)
-        Dim direction As eSnippitRotationDirection = RotationDirection
-        Dim source As Image = New Bitmap(nativeRotationSource)
-        nativePreparingWidth = targetWidth
-        nativePreparingHeight = targetHeight
-        Dim dispatch As New TaskCompletionSource(Of Boolean)()
-        nativePreparationDispatch = dispatch
-
-        Task.Run(
-            Function() As List(Of Image)
-                Dim prepared As New List(Of Image)(frameCount)
-                Try
-                    For frameIndex As Integer = 0 To frameCount - 1
-                        Dim angle As Single = 360.0F * frameIndex / frameCount
-                        If direction = eSnippitRotationDirection.AntiClockwise Then angle = -angle
-                        prepared.Add(CreateNativeRotationFrame(source, angle, targetWidth, targetHeight))
-                    Next
-                    Return prepared
-                Catch
-                    DisposeNativeRotationFrames(prepared)
-                    Throw
-                Finally
-                    source.Dispose()
-                End Try
-            End Function).ContinueWith(
-                Sub(task As Task(Of List(Of Image)))
-                    Dim prepared As List(Of Image) = Nothing
-                    If task.IsFaulted Then
-                        Diagnostics.Trace.TraceError("B2S rotation frame preparation failed: " & task.Exception.GetBaseException().Message)
-                    ElseIf Not task.IsCanceled Then
-                        prepared = task.Result
-                    End If
-                    If Me.IsDisposed OrElse Me.Parent Is Nothing OrElse Not Me.Parent.IsHandleCreated Then
-                        DisposeNativeRotationFrames(prepared)
-                        dispatch.TrySetResult(False)
-                        Return
-                    End If
-                    Try
-                        Me.Parent.BeginInvoke(New Action(Of List(Of Image), Integer)(AddressOf InstallNativeRotationFrames), prepared, generation)
-                        dispatch.TrySetResult(True)
-                    Catch
-                        DisposeNativeRotationFrames(prepared)
-                        dispatch.TrySetResult(False)
-                    End Try
-                End Sub)
-    End Sub
-
-    Private Shared Function CreateNativeRotationFrame(ByVal source As Image, ByVal angle As Single,
-                                                       ByVal targetWidth As Integer, ByVal targetHeight As Integer) As Image
-        ' Match the proven legacy render order. Rotate on the source's square
-        ' canvas first, then apply the backglass' non-uniform display scaling.
-        ' Rotating after scaling turns a circular disc into an ellipse whose
-        ' long axis tumbles around the screen instead of remaining fixed.
-        Dim rotatedSource As New Bitmap(source.Width, source.Height, PixelFormat.Format32bppPArgb)
-        Using graphics As Graphics = Graphics.FromImage(rotatedSource)
-            graphics.Clear(Color.Transparent)
-            graphics.CompositingMode = CompositingMode.SourceCopy
-            graphics.CompositingQuality = CompositingQuality.HighSpeed
-            graphics.InterpolationMode = InterpolationMode.Bilinear
-            graphics.PixelOffsetMode = PixelOffsetMode.HighSpeed
-            graphics.SmoothingMode = SmoothingMode.HighSpeed
-            graphics.TranslateTransform(source.Width / 2.0F, source.Height / 2.0F)
-            graphics.RotateTransform(angle)
-            graphics.TranslateTransform(-source.Width / 2.0F, -source.Height / 2.0F)
-            graphics.DrawImageUnscaled(source, 0, 0)
-        End Using
-
-        Dim frame As New Bitmap(targetWidth, targetHeight, PixelFormat.Format32bppPArgb)
-        Using graphics As Graphics = Graphics.FromImage(frame)
-            graphics.Clear(Color.Transparent)
-            graphics.CompositingMode = CompositingMode.SourceCopy
-            graphics.CompositingQuality = CompositingQuality.HighSpeed
-            graphics.InterpolationMode = InterpolationMode.Bilinear
-            graphics.PixelOffsetMode = PixelOffsetMode.HighSpeed
-            graphics.SmoothingMode = SmoothingMode.HighSpeed
-            graphics.DrawImage(rotatedSource, New Rectangle(0, 0, targetWidth, targetHeight),
-                               New Rectangle(0, 0, rotatedSource.Width, rotatedSource.Height), GraphicsUnit.Pixel)
-        End Using
-        rotatedSource.Dispose()
-        Return frame
-    End Function
-
-    Private Sub InstallNativeRotationFrames(ByVal prepared As List(Of Image), ByVal generation As Integer)
-        If Me.IsDisposed OrElse generation <> nativeFrameGeneration Then
-            DisposeNativeRotationFrames(prepared)
-            Return
-        End If
-        nativePreparingWidth = 0
-        nativePreparingHeight = 0
-        If prepared Is Nothing Then Return
-        Dim replaced As List(Of Image) = nativeRotationFrames
-        nativeRotationFrames = prepared
-        nativeFrameIndex = -1
-        DisposeNativeRotationFrames(replaced)
-        ShowNativeRotationFrame()
-    End Sub
-
-    Private Shared Sub DisposeNativeRotationFrames(ByVal frames As List(Of Image))
-        If frames Is Nothing Then Return
-        For Each frame As Image In frames
-            If frame IsNot Nothing Then frame.Dispose()
-        Next
-        frames.Clear()
-    End Sub
-
-    Private Sub ShowNativeRotationFrame()
-        If nativeRotationFrames Is Nothing OrElse nativeRotationFrames.Count = 0 Then Return
-        Dim normalized As Single = nativeRotationProgress Mod 360.0F
-        If normalized < 0 Then normalized += 360.0F
-        Dim index As Integer = Math.Min(nativeRotationFrames.Count - 1, CInt(Math.Floor(normalized * nativeRotationFrames.Count / 360.0F)))
-        If index = nativeFrameIndex Then Return
-        nativeFrameIndex = index
-        _BackgroundImage = nativeRotationFrames(index)
-        RotationAngle = 0.0F
-    End Sub
     Public Sub SetNativeRotationState(ByVal enabled As Boolean)
         If Me.Parent IsNot Nothing AndAlso Me.Parent.IsHandleCreated AndAlso Me.Parent.InvokeRequired Then
             Me.Parent.BeginInvoke(New Action(Of Boolean)(AddressOf SetNativeRotationState), enabled)
             Return
         End If
-        If nativeRotationCommandedOn = enabled Then Return
+        If nativeRotationCommandedOn = enabled Then
+            If enabled AndAlso Not nativeRotationTimer.Enabled Then StartNativeRotation()
+            Return
+        End If
         nativeRotationCommandedOn = enabled
         If enabled Then
             StartNativeRotation()
@@ -535,17 +557,22 @@ Public Class B2SPictureBox
         End If
 
         nativeRotationCommandedOn = True
+        ' A renewed ON command cancels any stop that was requested while the
+        ' timer was still running. The trigger state, not the pending stop,
+        ' owns playback while the ROM output remains energized.
+        nativeSlowDownSteps = 0.0
+        nativeRunTillEnd = False
+        nativeRunToFirstStep = False
         If nativeRotationTimer.Enabled Then Return
 
         NativeRotationSteps = Math.Max(2, Math.Min(360, NativeRotationSteps))
         NativeRotationInterval = Math.Max(10, Math.Min(500, NativeRotationInterval))
-        nativeSlowDownSteps = 0
-        nativeRunTillEnd = False
-        nativeRunToFirstStep = False
         nativeRotationTimer.Stop()
-        nativeRotationTimer.Interval = NativeRotationInterval
+        ' The authored interval controls angular speed. Repaint independently at
+        ' display cadence so one source image rotates smoothly without building
+        ' or swapping a cache of duplicate bitmaps.
+        nativeRotationTimer.Interval = NativeRotationRefreshInterval
         nativeRotationClock.Restart()
-        PrepareNativeRotationFrames()
         Me.Visible = True
         InvalidateNativeRotation()
         nativeRotationTimer.Start()
@@ -562,7 +589,7 @@ Public Class B2SPictureBox
 
         Select Case SnippitRotationStopBehaviour
             Case eSnippitRotationStopBehaviour.SpinOff
-                nativeSlowDownSteps = 1
+                nativeSlowDownSteps = 1.0
             Case eSnippitRotationStopBehaviour.RunAnimationTillEnd
                 nativeRunTillEnd = True
             Case eSnippitRotationStopBehaviour.RunAnimationToFirstStep
@@ -579,10 +606,9 @@ Public Class B2SPictureBox
         nativeRotationClock.Restart()
         Dim speedFactor As Double = 1.0
         Dim slowDownTickCount As Integer = 0
-        If nativeSlowDownSteps > 0 Then
-            ' Keep repainting at the configured frame interval while reducing
-            ' angular velocity. Increasing the timer interval made the final
-            ' part of Spin Off visibly jump between increasingly stale frames.
+        If nativeSlowDownSteps > 0.0 Then
+            ' Express slowdown progress in authored intervals so changing only
+            ' the repaint cadence preserves the existing Spin Off duration.
             slowDownTickCount = 25 + CInt(Math.Ceiling(900.0 / Math.Max(1, NativeRotationInterval)))
             speedFactor = Math.Max(0.0, 1.0 - CDbl(nativeSlowDownSteps - 1) / Math.Max(1, slowDownTickCount))
         End If
@@ -590,22 +616,16 @@ Public Class B2SPictureBox
         Dim completedRotation As Boolean = (nextProgress >= 360.0F)
         nativeRotationProgress = nextProgress Mod 360.0F
 
-        If NativeRotationFramePlayback Then
-            ShowNativeRotationFrame()
-        Else
-            RotationAngle = If(RotationDirection = eSnippitRotationDirection.AntiClockwise, -nativeRotationProgress, nativeRotationProgress)
-        End If
+        RotationAngle = If(RotationDirection = eSnippitRotationDirection.AntiClockwise, -nativeRotationProgress, nativeRotationProgress)
         Me.Visible = True
         InvalidateNativeRotation()
 
-        If nativeSlowDownSteps > 0 Then
-            If nativeSlowDownSteps >= slowDownTickCount Then
+        If nativeSlowDownSteps > 0.0 Then
+            nativeSlowDownSteps += elapsedMilliseconds / Math.Max(1, NativeRotationInterval)
+            If nativeSlowDownSteps >= slowDownTickCount + 1.0 Then
                 nativeRotationTimer.Stop()
                 nativeRotationClock.Reset()
-                nativeSlowDownSteps = 0
-                nativeRotationTimer.Interval = NativeRotationInterval
-            Else
-                nativeSlowDownSteps += 1
+                nativeSlowDownSteps = 0.0
             End If
         ElseIf nativeRunTillEnd AndAlso completedRotation Then
             nativeRunTillEnd = False
@@ -765,6 +785,7 @@ Public Class B2SPictureBox
         If physicsDriven Then B2SData.SynchronizePhysics()
         pivotRotationTimer.Stop()
         pivotRotationClock.Reset()
+        PhysicsAngularVelocity = 0.0F
         pivotRotationStartAngle = RotationAngle
         pivotRotationTargetAngle = targetAngle
         pivotRotationDuration = Math.Max(10, Math.Min(If(PivotAutomaticOscillation, 5000, 1000), duration))
@@ -784,20 +805,105 @@ Public Class B2SPictureBox
 
     Friend Sub AdvancePhysicsPivot(ByVal elapsed As Double)
         PhysicsPreviousAngle = RotationAngle
-        If Not physicsPivotMoving Then Return
-        physicsPivotElapsed += elapsed * 1000.0R
-        Dim progress As Single = CSng(Math.Min(1.0R, physicsPivotElapsed / pivotRotationDuration))
-        Dim eased As Single = progress * progress * (3.0F - 2.0F * progress)
-        RotationAngle = pivotRotationStartAngle + (pivotRotationTargetAngle - pivotRotationStartAngle) * eased
-        If progress >= 1.0F Then
-            RotationAngle = pivotRotationTargetAngle
-            physicsPivotMoving = False
-            If PivotAutomaticOscillation AndAlso pivotAutomaticActive Then
-                SetPivotRotationTarget(If(Math.Abs(pivotRotationTargetAngle - PivotUpAngle) < 0.01F,
-                                          PivotDownAngle, PivotUpAngle), PivotMoveDuration)
-            End If
+        If PivotPhysicsEnabled AndAlso PivotPhysicsResponseMode > 0 Then
+            AdvancePivotPhysicsResponse(elapsed)
+            PhysicsAngularVelocity = If(elapsed > 0.0R, CSng((RotationAngle - PhysicsPreviousAngle) / elapsed), 0.0F)
+            Return
         End If
+        If physicsPivotMoving Then
+            physicsPivotElapsed += elapsed * 1000.0R
+            Dim progress As Single = CSng(Math.Min(1.0R, physicsPivotElapsed / pivotRotationDuration))
+            Dim eased As Single = progress * progress * (3.0F - 2.0F * progress)
+            RotationAngle = pivotRotationStartAngle + (pivotRotationTargetAngle - pivotRotationStartAngle) * eased
+            If progress >= 1.0F Then
+                RotationAngle = pivotRotationTargetAngle
+                physicsPivotMoving = False
+                If PivotAutomaticOscillation AndAlso pivotAutomaticActive Then
+                    SetPivotRotationTarget(If(Math.Abs(pivotRotationTargetAngle - PivotUpAngle) < 0.01F,
+                                              PivotDownAngle, PivotUpAngle), PivotMoveDuration)
+                End If
+            End If
+            physicsPivotNeedsRedraw = True
+            Return
+        End If
+        If PivotPhysicsEnabled AndAlso PivotWeightEnabled Then
+            Dim weightedAngle As Single = RotationAngle
+            Dim weightedVelocity As Single = PhysicsAngularVelocity
+            If B2SData.AdvanceWeightedPivot(weightedAngle, weightedVelocity, elapsed, PivotWeightArm.X, PivotWeightArm.Y,
+                                            PivotWeightStrength, PivotPhysicsFriction) Then
+                RotationAngle = weightedAngle
+                physicsPivotNeedsRedraw = True
+            End If
+            PhysicsAngularVelocity = weightedVelocity
+            Return
+        End If
+        If Not PivotPhysicsEnabled OrElse elapsed <= 0.0R OrElse Math.Abs(PhysicsAngularVelocity) < 0.0001F Then Return
+        RotationAngle = CSng((RotationAngle + PhysicsAngularVelocity * elapsed) Mod 360.0R)
+        Dim damping As Double = Math.Exp(-Math.Max(0.0F, PivotPhysicsFriction) * elapsed)
+        PhysicsAngularVelocity = CSng(PhysicsAngularVelocity * damping)
+        If Math.Abs(PhysicsAngularVelocity) < 0.01F Then PhysicsAngularVelocity = 0.0F
         physicsPivotNeedsRedraw = True
+    End Sub
+
+    Public Sub ApplyPivotPhysicsAngularImpulse(ByVal deltaDegreesPerSecond As Single)
+        If Not PivotPhysicsEnabled OrElse Single.IsNaN(deltaDegreesPerSecond) OrElse Single.IsInfinity(deltaDegreesPerSecond) Then Return
+        pivotRotationTimer.Stop()
+        pivotRotationClock.Reset()
+        physicsPivotMoving = False
+        If PivotPhysicsResponseMode > 0 Then
+            If physicsResponseState <> 0 Then Return
+            PhysicsAngularVelocity = 0.0F
+            physicsResponseRestAngle = RotationAngle
+            physicsResponseStartAngle = RotationAngle
+            physicsResponseElapsed = 0.0R
+            physicsResponseState = 1
+            PivotRotation = True
+            NativeRotation = True
+            Me.Visible = True
+            physicsPivotNeedsRedraw = True
+            Return
+        End If
+        PhysicsAngularVelocity = Math.Max(-2160.0F, Math.Min(2160.0F, PhysicsAngularVelocity + deltaDegreesPerSecond))
+        PivotRotation = True
+        NativeRotation = True
+        Me.Visible = True
+        physicsPivotNeedsRedraw = True
+    End Sub
+
+    Private Sub AdvancePivotPhysicsResponse(ByVal elapsed As Double)
+        If elapsed <= 0.0R OrElse physicsResponseState = 0 OrElse physicsResponseState = 2 Then Return
+        physicsResponseElapsed += elapsed * 1000.0R
+        If physicsResponseState = 1 Then
+            Dim duration As Double = Math.Max(10, Math.Min(5000, PivotPhysicsKnockdownDuration))
+            Dim progress As Single = CSng(Math.Min(1.0R, physicsResponseElapsed / duration))
+            Dim eased As Single = progress * progress * (3.0F - 2.0F * progress)
+            RotationAngle = physicsResponseStartAngle + (PivotPhysicsKnockdownAngle - physicsResponseStartAngle) * eased
+            If progress >= 1.0F Then
+                RotationAngle = PivotPhysicsKnockdownAngle
+                physicsResponseElapsed = 0.0R
+                physicsResponseState = If(PivotPhysicsResponseMode = 2, 3, 2)
+            End If
+            physicsPivotNeedsRedraw = True
+            Return
+        End If
+        If physicsResponseState = 3 Then
+            If physicsResponseElapsed < Math.Max(0, Math.Min(30000, PivotPhysicsResetDelay)) Then Return
+            physicsResponseStartAngle = RotationAngle
+            physicsResponseElapsed = 0.0R
+            physicsResponseState = 4
+        End If
+        If physicsResponseState = 4 Then
+            Dim duration As Double = Math.Max(10, Math.Min(5000, PivotPhysicsKnockdownDuration))
+            Dim progress As Single = CSng(Math.Min(1.0R, physicsResponseElapsed / duration))
+            Dim eased As Single = progress * progress * (3.0F - 2.0F * progress)
+            RotationAngle = physicsResponseStartAngle + (physicsResponseRestAngle - physicsResponseStartAngle) * eased
+            If progress >= 1.0F Then
+                RotationAngle = physicsResponseRestAngle
+                physicsResponseElapsed = 0.0R
+                physicsResponseState = 0
+            End If
+            physicsPivotNeedsRedraw = True
+        End If
     End Sub
 
     Friend Sub PresentPhysicsPivot()
@@ -1241,16 +1347,304 @@ Public Class B2SPictureBox
         Return CSng(Math.Max(0.0, Math.Min(1.0, firstDistinctEnd / total)))
     End Function
 
+    ' ---- B2S Pro Path Animation runtime (shared\PathAnimation.vb) ----
+    ' Only snippets loaded with PathAnim="1" ever get settings here; every
+    ' other picture box keeps PathAnim = Nothing and none of this runs.
+    Public Property PathAnim As PathAnimSettings = Nothing
+    Private pathMover As PathAnimMover
+    Private pathTimer As Timer
+    Private ReadOnly pathClock As New Stopwatch()
+    Private pathLastMs As Double
+    Private pathPrepared As Boolean
+    Private pathOriginalCenter As PointF
+    Private pathRuntimeCenter As PointF
+    Private pathScaleX As Single = 1.0F
+    Private pathScaleY As Single = 1.0F
+    Private pathSize As SizeF
+    ' Magnet: the snippet this one picks up and carries (PathAnim.CarryID).
+    Private ReadOnly pathMagnet As New PathAnimMagnet()
+    Private pathMagnetRider As B2SPictureBox
+    ' True on a snippet some path snippet can carry: it moves at runtime, so
+    ' it is kept out of the still-image cache like path snippets themselves.
+    Public Property IsPathMagnetRider As Boolean = False
+
+    Public ReadOnly Property HasPathAnim As Boolean
+        Get
+            Return PathAnim IsNot Nothing
+        End Get
+    End Property
+
+    ' Heading measured on the artwork (image pixels), the same as the Designer.
+    ' The screen stretch is applied after the turn when the snippet is drawn,
+    ' so the snippet keeps its authored shape relative to the artwork beneath
+    ' it whatever the backglass window size.
+    Public ReadOnly Property PathAnimAngle As Single
+        Get
+            If pathMover Is Nothing OrElse Not pathPrepared Then Return 0.0F
+            Return pathMover.Angle()
+        End Get
+    End Property
+
+    ' Image-to-screen stretch of the backglass (screen px per image px).
+    Public ReadOnly Property PathAnimScale As SizeF
+        Get
+            Return New SizeF(pathScaleX, pathScaleY)
+        End Get
+    End Property
+
+    ' True when the artwork has to be drawn turned.
+    Public ReadOnly Property PathAnimTransformed As Boolean
+        Get
+            Return pathMover IsNot Nothing AndAlso pathPrepared AndAlso
+                   PathAnim.Rotate AndAlso Math.Abs(PathAnimAngle) > 0.01F
+        End Get
+    End Property
+
+    Public Sub StartPathAnimation()
+        If PathAnim Is Nothing Then Return
+        If pathTimer Is Nothing Then
+            pathTimer = New Timer() With {.Interval = 16}
+            AddHandler pathTimer.Tick, AddressOf PathTimer_Tick
+        End If
+        pathMover = New PathAnimMover(PathAnim, New PathAnimGeometry(PathAnim.Points, PathAnim.Closed, PathAnim.Smooth))
+        ' Width/Height are the authored image-pixel size; its front trips track switches.
+        pathMover.SnippetSize = New SizeF(Me.Width, Me.Height)
+        pathMagnet.Reset()
+        pathMagnetRider = Nothing
+        If PathAnim.CarryID > 0 Then
+            Dim rider As B2SPictureBox = Nothing
+            If B2SData.Illuminations.TryGetValue("PictureBox" & PathAnim.CarryID.ToString(), rider) AndAlso rider IsNot Me Then
+                pathMagnetRider = rider
+                rider.IsPathMagnetRider = True
+            End If
+        End If
+        pathPrepared = False
+        pathClock.Restart()
+        pathLastMs = 0
+        pathTimer.Start()
+    End Sub
+
+    ' Backglass-image pixels to screen, the same mapping the path uses.
+    Private Function PathImageToScreen(ByVal p As PointF) As PointF
+        Return New PointF(pathRuntimeCenter.X + (p.X - pathOriginalCenter.X) * pathScaleX,
+                          pathRuntimeCenter.Y + (p.Y - pathOriginalCenter.Y) * pathScaleY)
+    End Function
+
+    Private Function PathScreenToImage(ByVal p As PointF) As PointF
+        Return New PointF(pathOriginalCenter.X + (p.X - pathRuntimeCenter.X) / pathScaleX,
+                          pathOriginalCenter.Y + (p.Y - pathRuntimeCenter.Y) / pathScaleY)
+    End Function
+
+    ' Magnet: picks the rider up by touch, keeps a carried rider at its spot
+    ' relative to this snippet. A picked-up physics ball stops simulating.
+    Private Sub UpdatePathMagnet()
+        If pathMagnetRider Is Nothing OrElse Not pathPrepared OrElse pathMover Is Nothing Then Return
+        If pathScaleX <= 0 OrElse pathScaleY <= 0 Then Return
+        Dim center As PointF = pathMover.Position
+        Dim angle As Single = pathMover.Angle()
+        If Not pathMagnet.Carrying Then
+            Dim r As RectangleF = pathMagnetRider.RectangleF
+            If r.Width <= 0 OrElse r.Height <= 0 Then Return
+            Dim topLeft As PointF = PathScreenToImage(r.Location)
+            Dim riderBounds As New RectangleF(topLeft.X, topLeft.Y, r.Width / pathScaleX, r.Height / pathScaleY)
+            If Not pathMagnet.Update(center, pathMover.SnippetSize, angle, riderBounds) Then Return
+            B2SData.HoldPhysicsBall(pathMagnetRider)
+        End If
+        pathMagnetRider.SetMotionPathPosition(PathImageToScreen(pathMagnet.RiderCenter(center, angle)))
+    End Sub
+
+    ' Magnet: lets the rider go where it is; a physics ball falls from rest.
+    Private Sub DropPathMagnetRider()
+        If pathMagnetRider Is Nothing OrElse Not pathMagnet.Carrying Then Return
+        pathMagnet.Drop()
+        B2SData.ReleasePhysicsBall(pathMagnetRider)
+        If PathAnim.ReturnAfterDrop Then
+            ' Magnet off on the way back to start.
+            pathMagnet.StartReturn()
+            pathMover.Home()
+        End If
+    End Sub
+
+    Public Sub StopPathAnimation()
+        If pathTimer IsNot Nothing Then pathTimer.Stop()
+    End Sub
+
+    Friend Sub CollectPathAnimTriggerIDs(ByVal triggerType As Integer, ByVal ids As Generic.HashSet(Of Integer))
+        If PathAnim Is Nothing Then Return
+        Dim triggers As New Generic.List(Of PathAnimTrigger)()
+        Select Case PathAnim.Mode
+            Case PathAnimDriveMode.GoToStop : triggers.AddRange(PathAnim.StopTriggers)
+            Case PathAnimDriveMode.StepStops : triggers.Add(PathAnim.ForwardTrigger)
+            Case PathAnimDriveMode.RunStop : triggers.Add(PathAnim.RunTrigger)
+            Case PathAnimDriveMode.PositionValue : triggers.Add(PathAnim.ValueTrigger)
+            Case PathAnimDriveMode.PopDrop : triggers.Add(PathAnim.RunTrigger)
+        End Select
+        triggers.Add(PathAnim.HomeTrigger)
+        If PathAnim.CarryID > 0 Then triggers.Add(PathAnim.DropTrigger)
+        For Each t As PathAnimTrigger In triggers
+            If t.IsSet AndAlso CInt(t.Type) = triggerType Then ids.Add(t.ID)
+        Next
+    End Sub
+
+    Private Shared Function PathTriggerMatches(ByVal t As PathAnimTrigger, ByVal triggerType As Integer, ByVal id As Integer) As Boolean
+        Return t.IsSet AndAlso CInt(t.Type) = triggerType AndAlso t.ID = id
+    End Function
+
+    Public Sub HandlePathAnimTrigger(ByVal triggerType As Integer, ByVal id As Integer, ByVal value As Integer, ByVal previous As Integer)
+        If PathAnim Is Nothing Then Return
+        If Me.Parent IsNot Nothing AndAlso Me.Parent.IsHandleCreated AndAlso Me.Parent.InvokeRequired Then
+            Me.Parent.BeginInvoke(New Action(Of Integer, Integer, Integer, Integer)(AddressOf HandlePathAnimTrigger), triggerType, id, value, previous)
+            Return
+        End If
+        If pathMover Is Nothing Then Return
+        Dim rising As Boolean = (previous = 0 AndAlso value <> 0)
+        Dim acted As Boolean = False
+        Select Case PathAnim.Mode
+            Case PathAnimDriveMode.GoToStop
+                If rising Then
+                    For index As Integer = 0 To PathAnim.StopTriggers.Count - 1
+                        If PathTriggerMatches(PathAnim.StopTriggers(index), triggerType, id) Then
+                            pathMover.GoToStop(index + 1)
+                            acted = True
+                            Exit For
+                        End If
+                    Next
+                End If
+            Case PathAnimDriveMode.StepStops
+                If rising AndAlso PathTriggerMatches(PathAnim.ForwardTrigger, triggerType, id) Then pathMover.StepBy(1) : acted = True
+            Case PathAnimDriveMode.RunStop
+                ' Motor: runs while the trigger is on, stops when it goes off.
+                If PathTriggerMatches(PathAnim.RunTrigger, triggerType, id) Then
+                    If rising Then
+                        pathMover.Run() : acted = True
+                    ElseIf value = 0 Then
+                        pathMover.Halt() : acted = True
+                    End If
+                End If
+            Case PathAnimDriveMode.PositionValue
+                If value > 0 AndAlso PathTriggerMatches(PathAnim.ValueTrigger, triggerType, id) Then pathMover.GoToStop(value) : acted = True
+            Case PathAnimDriveMode.PopDrop
+                ' Pop up / drop: to the end while the trigger is on, back to the start when it turns off.
+                If PathTriggerMatches(PathAnim.RunTrigger, triggerType, id) Then
+                    If rising Then
+                        pathMover.GoToStop(pathMover.StopCount) : acted = True
+                    ElseIf value = 0 AndAlso previous <> 0 Then
+                        pathMover.GoToStop(1) : acted = True
+                    End If
+                End If
+        End Select
+        If rising AndAlso PathTriggerMatches(PathAnim.HomeTrigger, triggerType, id) Then pathMover.Home() : acted = True
+        If rising AndAlso PathAnim.CarryID > 0 AndAlso PathTriggerMatches(PathAnim.DropTrigger, triggerType, id) AndAlso pathMagnet.Carrying Then
+            DropPathMagnetRider() : acted = True
+        End If
+        If acted AndAlso pathTimer IsNot Nothing Then
+            If Not pathTimer.Enabled Then pathLastMs = pathClock.Elapsed.TotalMilliseconds
+            pathTimer.Start()
+            ' A jump moves at once (Pop up / drop can jump back at its own speed).
+            If PathAnim.Speed <= 0 OrElse PathAnim.Mode = PathAnimDriveMode.PopDrop Then ApplyPathPosition()
+        End If
+    End Sub
+
+    Private Sub PathTimer_Tick(ByVal sender As Object, ByVal e As EventArgs)
+        If pathMover Is Nothing Then
+            pathTimer.Stop()
+            Return
+        End If
+        Dim now As Double = pathClock.Elapsed.TotalMilliseconds
+        Dim elapsed As Double = Math.Min(100.0, now - pathLastMs)
+        pathLastMs = now
+        If Not pathPrepared Then
+            If Me.Parent Is Nothing OrElse Me.RectangleF.Width <= 0 OrElse Me.RectangleF.Height <= 0 OrElse Me.Width <= 0 OrElse Me.Height <= 0 Then Return
+            ' Same image-to-screen mapping as the Motion Path runtime: the
+            ' control keeps unscaled Left/Top/Width/Height, RectangleF is the
+            ' screen rectangle.
+            pathSize = Me.RectangleF.Size
+            pathScaleX = Me.RectangleF.Width / Me.Width
+            pathScaleY = Me.RectangleF.Height / Me.Height
+            pathOriginalCenter = New PointF(Me.Left + Me.Width / 2.0F, Me.Top + Me.Height / 2.0F)
+            pathRuntimeCenter = New PointF(Me.RectangleF.X + Me.RectangleF.Width / 2.0F, Me.RectangleF.Y + Me.RectangleF.Height / 2.0F)
+            pathPrepared = True
+            ApplyPathPosition()
+        End If
+        If pathMover.Advance(elapsed) Then
+            ApplyPathPosition()
+        ElseIf Not pathMagnet.Carrying Then
+            ' Parked and empty: a rider can still roll into the magnet. A parked
+            ' carrier already holding its rider has nothing to repaint.
+            UpdatePathMagnet()
+        End If
+        ' Back at the start after a drop: the magnet is on again.
+        If pathMagnet.Returning AndAlso Not pathMover.IsMoving Then pathMagnet.ReturnFinished()
+        ' Keep checking for a touch while the magnet is empty.
+        Dim magnetWaiting As Boolean = pathMagnetRider IsNot Nothing AndAlso Not pathMagnet.Carrying
+        If Not pathMover.IsMoving AndAlso Not magnetWaiting Then pathTimer.Stop()
+    End Sub
+
+    Private Sub ApplyPathPosition()
+        If Not pathPrepared OrElse pathMover Is Nothing Then Return
+        Dim p As PointF = pathMover.Position
+        Dim centerX As Single = pathRuntimeCenter.X + (p.X - pathOriginalCenter.X) * pathScaleX
+        Dim centerY As Single = pathRuntimeCenter.Y + (p.Y - pathOriginalCenter.Y) * pathScaleY
+        Dim oldBounds As Rectangle = PathAnimPaintBounds()
+        Dim x As Single = centerX - pathSize.Width / 2.0F
+        Dim y As Single = centerY - pathSize.Height / 2.0F
+        ' Whole pixels keep the prepared full-resolution image reusable while
+        ' an unturned snippet moves.
+        If Not PathAnim.Rotate Then
+            x = CSng(Math.Round(x))
+            y = CSng(Math.Round(y))
+        End If
+        Me.RectangleF = New RectangleF(x, y, pathSize.Width, pathSize.Height)
+        If Me.Parent IsNot Nothing Then
+            Dim newBounds As Rectangle = PathAnimPaintBounds()
+            Dim dirty As Rectangle = If(oldBounds.IsEmpty, newBounds, Rectangle.Union(oldBounds, newBounds))
+            dirty.Inflate(2, 2)
+            Me.Parent.Invalidate(dirty)
+        End If
+        UpdatePathMagnet()
+        ' Magnet auto-drop: let go on arriving at the end of the path.
+        If pathMover.TakeEndReached() AndAlso PathAnim.DropAtEnd AndAlso pathMagnet.Carrying Then DropPathMagnetRider()
+        ' Track switches the snippet just crossed go to the table, through the
+        ' same route as a physics ball's switch zones.
+        For Each switchID As Integer In pathMover.TakeSwitchHits()
+            B2SData.PulsePhysicsSwitch(switchID)
+        Next
+    End Sub
+
+    ' Area the snippet can cover, including any turn.
+    Friend Function PathAnimPaintBounds() As Rectangle
+        Dim r As RectangleF = Me.RectangleF
+        If r.Width <= 0 OrElse r.Height <= 0 Then Return Rectangle.Empty
+        If PathAnim IsNot Nothing AndAlso PathAnim.Rotate Then
+            ' The turned rectangle's sides are stretched by at most the larger
+            ' backglass scale, so it stays inside its image diagonal times that.
+            Dim imageW As Single = If(pathScaleX > 0, r.Width / pathScaleX, r.Width)
+            Dim imageH As Single = If(pathScaleY > 0, r.Height / pathScaleY, r.Height)
+            Dim diagonal As Single = CSng(Math.Sqrt(imageW * imageW + imageH * imageH))
+            Dim largest As Single = Math.Max(If(pathScaleX > 0, pathScaleX, 1.0F), If(pathScaleY > 0, pathScaleY, 1.0F))
+            Dim reachX As Single = diagonal * largest
+            Dim reachY As Single = diagonal * largest
+            Dim cx As Single = r.X + r.Width / 2.0F
+            Dim cy As Single = r.Y + r.Height / 2.0F
+            Dim turned As Rectangle = Rectangle.Ceiling(New RectangleF(cx - reachX / 2.0F, cy - reachY / 2.0F, reachX, reachY))
+            turned.Inflate(2, 2)
+            Return turned
+        End If
+        Dim plain As Rectangle = Rectangle.Ceiling(r)
+        plain.Inflate(1, 1)
+        Return plain
+    End Function
+
     Private Sub SetMotionPathCenter(ByVal center As PointF, Optional ByVal advanceRoll As Boolean = False)
         Dim previousCenter As PointF = MotionPathCenter
-        Dim oldBounds As Rectangle = MotionPathPaintBounds(Me.RectangleF, VisualRotationAngle)
+        Dim oldBounds As Rectangle = MotionPathPaintBounds(Me.VisualArtworkBounds, VisualRotationAngle)
         If advanceRoll Then AdvanceMotionPathRoll(previousCenter, center, Me.RectangleF.Size, MotionPathRollAngle)
         Me.RectangleF = New RectangleF(center.X - motionPathStartRectangle.Width / 2.0F,
                                        center.Y - motionPathStartRectangle.Height / 2.0F,
                                        motionPathStartRectangle.Width,
                                        motionPathStartRectangle.Height)
         If Me.Parent IsNot Nothing Then
-            Dim dirty As Rectangle = Rectangle.Union(oldBounds, MotionPathPaintBounds(Me.RectangleF, VisualRotationAngle))
+            Dim dirty As Rectangle = Rectangle.Union(oldBounds, MotionPathPaintBounds(Me.VisualArtworkBounds, VisualRotationAngle))
             dirty.Inflate(2, 2)
             Me.Parent.Invalidate(dirty)
         End If
@@ -1339,15 +1733,15 @@ Public Class B2SPictureBox
         If disposing AndAlso nativeRotationTimer IsNot Nothing Then
             nativeRotationTimer.Stop()
             nativeRotationClock.Reset()
-            nativeFrameGeneration += 1
-            DisposeNativeRotationFrames(nativeRotationFrames)
-            nativeRotationFrames = Nothing
-            If nativeRotationSource IsNot Nothing Then nativeRotationSource.Dispose()
-            nativeRotationSource = Nothing
             RemoveHandler nativeRotationTimer.Tick, AddressOf NativeRotationTimer_Tick
             nativeRotationTimer.Dispose()
             nativeRotationTimer = Nothing
         End If
+        If disposing AndAlso DynamicFrontLightField IsNot Nothing Then
+            DynamicFrontLightField.Dispose()
+            DynamicFrontLightField = Nothing
+        End If
+        If disposing Then DisposeSparseAnimationFrame()
         MyBase.Dispose(disposing)
     End Sub
 
@@ -1378,9 +1772,20 @@ Public Class B2SPictureBox
         SetThruAnimation = setThruAnimationValue
         _Visible = value
         If Me.Parent IsNot Nothing Then
-            Dim dirty As Rectangle = Rectangle.Round(Me.RectangleF)
-            If HasPersistentMotionPathSource Then dirty = Rectangle.Union(dirty, Rectangle.Round(MotionPathSourceRectangle))
-            Me.Parent.Invalidate(dirty)
+            If HasSparseAnimationFrame Then
+                Using dirty As New Region()
+                    dirty.MakeEmpty()
+                    For Each tile As SparseAnimationTile In sparseAnimationTilesValue
+                        Dim tileBounds As RectangleF = SparseAnimationTileBounds(tile)
+                        If Not tileBounds.IsEmpty Then dirty.Union(Rectangle.Ceiling(tileBounds))
+                    Next
+                    Me.Parent.Invalidate(dirty)
+                End Using
+            Else
+                Dim dirty As Rectangle = Rectangle.Round(Me.RectangleF)
+                If HasPersistentMotionPathSource Then dirty = Rectangle.Union(dirty, Rectangle.Round(MotionPathSourceRectangle))
+                Me.Parent.Invalidate(dirty)
+            End If
         End If
     End Sub
 
@@ -1415,17 +1820,6 @@ Public Class B2SPictureBox
         Set(ByVal value As Image)
             If _BackgroundImage Is Nothing OrElse Not _BackgroundImage.Equals(value) Then
                 _BackgroundImage = value
-                If Not Object.ReferenceEquals(value, nativeRotationSource) Then
-                    nativeFrameGeneration += 1
-                    nativePreparingWidth = 0
-                    nativePreparingHeight = 0
-                    nativePreparationDispatch = Nothing
-                    DisposeNativeRotationFrames(nativeRotationFrames)
-                    nativeRotationFrames = Nothing
-                    nativeFrameIndex = -1
-                    If nativeRotationSource IsNot Nothing Then nativeRotationSource.Dispose()
-                    nativeRotationSource = If(value Is Nothing, Nothing, New Bitmap(value))
-                End If
                 ' do a invalidate at the parent form
                 If Me.Parent IsNot Nothing Then
                     Dim dirty As Rectangle = Rectangle.Round(Me.RectangleF)

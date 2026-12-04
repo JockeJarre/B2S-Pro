@@ -5,7 +5,14 @@ Public Class formSnippitSettings
     Private WithEvents grpAppearance As GroupBox
     Private WithEvents trkBrightness As TrackBar
     Private WithEvents numericBrightness As NumericUpDown
-    Private WithEvents chkBehindCanvas As CheckBox
+    Private WithEvents grpMaskRefinement As GroupBox
+    Private WithEvents trkMaskShiftEdge As TrackBar
+    Private WithEvents numericMaskShiftEdge As NumericUpDown
+    Private WithEvents trkMaskEdgeSoftness As TrackBar
+    Private WithEvents numericMaskEdgeSoftness As NumericUpDown
+    Private WithEvents trkMaskOutwardDiffusion As TrackBar
+    Private WithEvents numericMaskOutwardDiffusion As NumericUpDown
+    Private lblMaskRefinementStatus As Label
     Private WithEvents grpAutomaticRotation As GroupBox
     Private WithEvents chkAutomaticRotation As CheckBox
     Private WithEvents radAutomaticRotationContinuous As RadioButton
@@ -26,41 +33,51 @@ Public Class formSnippitSettings
     Private lblAutomaticRotationMilliseconds As Label
 
     Private Shared activeDialog As formSnippitSettings = Nothing
-    Private ReadOnly diagnosticID As String = Guid.NewGuid().ToString("N").Substring(0, 8)
     Public ignoreChange As Boolean = False
 
     Private IsDirty As Boolean = False
     Private bulbID As Integer = -1
     Private revealCompletedLayout As Boolean = True
-    Private previewBulb As Illumination.BulbInfo = Nothing
-    Private originalBrightness As Integer = 100
-    Private originalBehindCanvas As Boolean = False
+    Private ReadOnly previewBulbs As New Generic.List(Of Illumination.BulbInfo)()
+    Private syncingMaskControls As Boolean = False
+    Private snippetLayoutRoot As TableLayoutPanel
+    Private snippetLeftPanel As Panel
+    Private snippetLeftContent As Panel
+    Private snippetRightLayout As TableLayoutPanel
+    Private snippetActionPanel As FlowLayoutPanel
+    Private snippetPreviewGroup As GroupBox
+    Private snippetPreviewBox As EditorPreviewPictureBox
+    Private snippetPreviewStatus As Label
+    Private snippetPreviewZoomLabel As Label
+    Private snippetPreviewZoomOutButton As Button
+    Private snippetPreviewZoomInButton As Button
+    Private snippetPreviewFitButton As Button
+    Private snippetPreviewActualButton As Button
+    Private snippetPreviewSource As Bitmap
+    Private snippetPreviewTimer As Timer
+    Private snippetPreviewPending As Boolean
+    Private snippetPreviewZoomPercent As Integer
+    Private snippetPreviewPanOffset As Point = Point.Empty
+    Private snippetPreviewIsPanning As Boolean
+    Private snippetPreviewPanStart As Point
+    Private snippetPreviewPanStartOffset As Point
 
     Public Sub New()
         InitializeComponent()
         BuildAppearanceSection()
+        BuildMaskRefinementSection()
         BuildAutomaticRotationSection()
-        TraceWindow("constructor after InitializeComponent")
 
-        ' Build the complete B2S Pro frame while this dialog is still only a
-        ' managed object. Waiting for SetVisibleCore/ShowDialog lets Windows
-        ' expose the legacy 431x310 frame before the custom chrome expands it.
-        AppThemeManager.Initialize()
-        AppThemeManager.ApplyToForm(Me)
-        TraceWindow("constructor after theme")
+        ' Build the complete resizable layout before B2SThemedForm applies the
+        ' shared B2S window chrome during the first ShowDialog call. Applying
+        ' the chrome before changing the legacy dialog to Sizable would leave
+        ' both the native Windows frame and the B2S frame active.
+        BuildSnippetManagedLayout()
 
         ' Keep the already completed frame out of the compositor until its
         ' ShowDialog layout pass has also finished.
         Me.Opacity = 0.0R
-        AddHandler Me.LocationChanged, Sub() TraceWindow("LocationChanged")
-        AddHandler Me.SizeChanged, Sub() TraceWindow("SizeChanged")
-        AddHandler Me.VisibleChanged, Sub() TraceWindow("VisibleChanged")
-    End Sub
-
-    Private Sub TraceWindow(ByVal action As String)
-        Debug.WriteLine(String.Format("{0:HH:mm:ss.fff} id={1} {2} visible={3} opacity={4:0.00} bounds={5},{6},{7},{8}",
-                                      DateTime.Now, diagnosticID, action, Me.Visible, Me.Opacity,
-                                      Me.Left, Me.Top, Me.Width, Me.Height))
+        AddHandler Me.FormClosed, AddressOf SnippetSettings_FormClosed
     End Sub
 
     Public Shadows Function ShowDialog(ByVal owner As IWin32Window,
@@ -69,7 +86,9 @@ Public Class formSnippitSettings
                                        ByRef snippittype As eSnippitType,
                                        ByRef zorder As Integer,
                                        ByRef brightness As Integer,
-                                       ByRef behindCanvas As Boolean,
+                                       ByRef maskEdgeSoftness As Integer,
+                                       ByRef maskOutwardDiffusion As Integer,
+                                       ByRef maskShiftEdge As Integer,
                                        ByRef mechid As Integer,
                                        ByRef rotatingsteps As Integer,
                                        ByRef rotatinginterval As Integer,
@@ -82,13 +101,13 @@ Public Class formSnippitSettings
                                        ByRef automaticRotationSteps As Integer,
                                        ByRef automaticRotationInterval As Integer,
                                        ByRef automaticRotationDirection As eSnippitRotationDirection,
-                                       ByRef automaticRotationStopBehaviour As eSnippitRotationStopBehaviour) As DialogResult
+                                       ByRef automaticRotationStopBehaviour As eSnippitRotationStopBehaviour,
+                                       Optional ByVal multiSelection As IEnumerable(Of Illumination.BulbInfo) = Nothing) As DialogResult
 
         ' Several legacy routes can reach snippet properties during the same
         ' double-click message sequence. Enforce the single-window rule at the
         ' dialog itself so no caller can create a second visible instance.
         If activeDialog IsNot Nothing AndAlso Not activeDialog.IsDisposed Then
-            TraceWindow("ShowDialog refused; active=" & activeDialog.diagnosticID)
             If activeDialog.WindowState = FormWindowState.Minimized Then activeDialog.WindowState = FormWindowState.Normal
             activeDialog.BringToFront()
             activeDialog.Activate()
@@ -96,19 +115,25 @@ Public Class formSnippitSettings
         End If
 
         activeDialog = Me
-        TraceWindow("ShowDialog accepted")
 
         ignoreChange = True
         ' set starting values
         bulbID = id
-        previewBulb = Nothing
+        previewBulbs.Clear()
+        If multiSelection IsNot Nothing Then
+            For Each candidate As Illumination.BulbInfo In multiSelection
+                If candidate IsNot Nothing AndAlso Not previewBulbs.Contains(candidate) Then previewBulbs.Add(candidate)
+            Next
+        End If
         If Backglass.currentTabPage IsNot Nothing AndAlso Backglass.currentTabPage.Mouse IsNot Nothing Then
             Dim selected As Illumination.BulbInfo = Backglass.currentTabPage.Mouse.SelectedBulb
-            If selected IsNot Nothing AndAlso selected.ID = id Then previewBulb = selected
+            If selected IsNot Nothing AndAlso selected.ID = id AndAlso Not previewBulbs.Contains(selected) Then previewBulbs.Insert(0, selected)
         End If
-        originalBrightness = Math.Max(0, Math.Min(200, If(previewBulb IsNot Nothing, previewBulb.SnippitInfo.Brightness, brightness)))
-        originalBehindCanvas = If(previewBulb IsNot Nothing, previewBulb.SnippitInfo.BehindCanvas, behindCanvas)
-        brightness = originalBrightness
+        Dim primaryPreview As Illumination.BulbInfo = previewBulbs.FirstOrDefault(Function(candidate) candidate.ID = id)
+        brightness = Math.Max(0, Math.Min(200, If(primaryPreview IsNot Nothing, primaryPreview.SnippitInfo.Brightness, brightness)))
+        maskEdgeSoftness = Math.Max(0, Math.Min(300, If(primaryPreview IsNot Nothing, primaryPreview.SnippitInfo.MaskEdgeSoftness, maskEdgeSoftness)))
+        maskOutwardDiffusion = Math.Max(0, Math.Min(300, If(primaryPreview IsNot Nothing, primaryPreview.SnippitInfo.MaskOutwardDiffusion, maskOutwardDiffusion)))
+        maskShiftEdge = Math.Max(-100, Math.Min(100, If(primaryPreview IsNot Nothing, primaryPreview.SnippitInfo.MaskShiftEdge, maskShiftEdge)))
 
         Dim legacySelfRotation As Boolean = (snippittype = eSnippitType.SelfRotatingImage)
         Dim legacyMechanicalRotation As Boolean = (snippittype = eSnippitType.MechRotatingImage)
@@ -130,10 +155,15 @@ Public Class formSnippitSettings
         numericZOrder.Enabled = False
         lblZOrder.Text = "Z layer (managed in Layers):"
         numericZOrder.AccessibleDescription = "Use the Layers window to change stacking order."
+        ' Retired from view: the legacy Z value no longer controls stacking.
+        ' The value is still passed through unchanged.
+        lblZOrder.Visible = False
+        numericZOrder.Visible = False
         brightness = Math.Max(0, Math.Min(200, brightness))
         trkBrightness.Value = brightness
         numericBrightness.Value = brightness
-        chkBehindCanvas.Checked = originalBehindCanvas
+        SetMaskRefinementValues(maskEdgeSoftness, maskOutwardDiffusion, maskShiftEdge)
+        SetMaskRefinementEnabled(primaryPreview IsNot Nothing AndAlso primaryPreview.Image IsNot Nothing)
         If mechid < numericMechID.Minimum OrElse mechid > numericMechID.Maximum Then mechid = numericMechID.Minimum
         numericMechID.Value = mechid
         If rotatingsteps < numericRotatingSteps.Minimum Then rotatingsteps = numericRotatingSteps.Minimum
@@ -166,14 +196,13 @@ Public Class formSnippitSettings
         cmbRotationStopBehaviour.SelectedIndex = displayedStop
         ignoreChange = False
         EnableDisable()
+        QueueSnippetPreview()
         
         ' open dialog
         Dim ret As DialogResult
         Try
-            TraceWindow("before MyBase.ShowDialog")
             ret = MyBase.ShowDialog(owner)
         Finally
-            TraceWindow("after MyBase.ShowDialog")
             If Object.ReferenceEquals(activeDialog, Me) Then activeDialog = Nothing
         End Try
         If ret = Windows.Forms.DialogResult.OK Then
@@ -182,12 +211,19 @@ Public Class formSnippitSettings
             snippittype = SelectedSnippetType()
             zorder = CInt(numericZOrder.Value)
             brightness = CInt(numericBrightness.Value)
-            behindCanvas = chkBehindCanvas.Checked
+            maskEdgeSoftness = CInt(numericMaskEdgeSoftness.Value)
+            maskOutwardDiffusion = CInt(numericMaskOutwardDiffusion.Value)
+            maskShiftEdge = CInt(numericMaskShiftEdge.Value)
             mechid = numericMechID.Value
             rotatingsteps = numericRotatingSteps.Value
             rotatinginterval = numericRotatingInterval.Value
             rotatingdirection = cmbRotatingDirection.SelectedIndex
-            rotationstopping = cmbRotationStopBehaviour.SelectedIndex
+            ' The stop-behaviour combo is shared: it edits the legacy rotation's
+            ' setting for self/mech rotating images and the one-image rotation's
+            ' setting otherwise. Write it back only to the field it was editing.
+            Dim selectedTypeOnOK As eSnippitType = SelectedSnippetType()
+            Dim editsLegacyStop As Boolean = (selectedTypeOnOK = eSnippitType.SelfRotatingImage OrElse selectedTypeOnOK = eSnippitType.MechRotatingImage)
+            If editsLegacyStop Then rotationstopping = cmbRotationStopBehaviour.SelectedIndex
             automaticRotationEnabled = (SelectedSnippetType() = eSnippitType.StandardImage AndAlso chkAutomaticRotation.Checked)
             automaticRotationContinuous = radAutomaticRotationContinuous.Checked
             automaticRotationTriggerID = If(radAutomaticRotationTriggered.Checked, CInt(numericAutomaticRotationTriggerID.Value), 0)
@@ -195,11 +231,7 @@ Public Class formSnippitSettings
             automaticRotationSteps = CInt(numericAutomaticRotationSteps.Value)
             automaticRotationInterval = CInt(numericAutomaticRotationInterval.Value)
             automaticRotationDirection = CType(cmbAutomaticRotationDirection.SelectedIndex, eSnippitRotationDirection)
-            automaticRotationStopBehaviour = CType(cmbRotationStopBehaviour.SelectedIndex, eSnippitRotationStopBehaviour)
-            ApplyBrightnessPreview(CInt(numericBrightness.Value))
-        Else
-            ApplyBrightnessPreview(originalBrightness)
-            ApplyBehindCanvasPreview(originalBehindCanvas)
+            If Not editsLegacyStop Then automaticRotationStopBehaviour = CType(cmbRotationStopBehaviour.SelectedIndex, eSnippitRotationStopBehaviour)
         End If
 
         Return ret
@@ -282,7 +314,6 @@ Public Class formSnippitSettings
         IsDirty = False
     End Sub
     Private Sub formSnippitSettings_Shown(ByVal sender As Object, ByVal e As System.EventArgs) Handles Me.Shown
-        TraceWindow("Shown entered")
         IsDirty = False
         Me.PerformLayout()
         Me.Refresh()
@@ -294,7 +325,6 @@ Public Class formSnippitSettings
                     If Me.IsDisposed Then Return
                     Me.PerformLayout()
                     Me.Opacity = 1.0R
-                    TraceWindow("revealed")
                     Me.Activate()
                     txtName.Focus()
                 End Sub))
@@ -302,6 +332,7 @@ Public Class formSnippitSettings
             Me.Opacity = 1.0R
             txtName.Focus()
         End If
+        QueueSnippetPreview()
     End Sub
 
     Private Sub EnableDisable()
@@ -392,14 +423,133 @@ Public Class formSnippitSettings
             .Size = New Size(55, 21)
         }
         Dim lblPercent As New Label With {.Text = "%", .AutoSize = True, .Location = New Point(378, 27)}
-        chkBehindCanvas = New AutomaticRotationStatusCheckBox With {
-            .Name = "chkBehindCanvas",
-            .Text = "Place snippet behind the backglass canvas",
-            .AutoSize = True,
-            .Location = New Point(132, 57)
-        }
-        grpAppearance.Controls.AddRange(New Control() {lblBrightness, trkBrightness, numericBrightness, lblPercent, chkBehindCanvas})
+        grpAppearance.Controls.AddRange(New Control() {lblBrightness, trkBrightness, numericBrightness, lblPercent})
         Controls.Add(grpAppearance)
+    End Sub
+
+    Private Sub BuildMaskRefinementSection()
+        grpMaskRefinement = New GroupBox With {
+            .Name = "grpMaskRefinement",
+            .Text = "Snippet mask refinement",
+            .Size = New Size(grpRotating.Width, 155),
+            .TabStop = False
+        }
+
+        CreateMaskEditor(grpMaskRefinement, "Edge Softness", 12, 23, 0, 300, trkMaskEdgeSoftness, numericMaskEdgeSoftness)
+        CreateMaskEditor(grpMaskRefinement, "Outward Diffusion", 260, 23, 0, 300, trkMaskOutwardDiffusion, numericMaskOutwardDiffusion)
+        CreateMaskEditor(grpMaskRefinement, "Shift Edge", 12, 76, -100, 100, trkMaskShiftEdge, numericMaskShiftEdge)
+
+        lblMaskRefinementStatus = New Label With {
+            .Name = "lblMaskRefinementStatus",
+            .Text = "Snippet alpha only; source color and brightness stay unchanged.",
+            .AutoSize = False,
+            .Location = New Point(16, 128),
+            .Size = New Size(grpMaskRefinement.Width - 32, 20),
+            .ForeColor = Color.Gainsboro
+        }
+        grpMaskRefinement.Controls.Add(lblMaskRefinementStatus)
+        Controls.Add(grpMaskRefinement)
+    End Sub
+
+    Private Sub CreateMaskEditor(ByVal parent As Control,
+                                 ByVal caption As String,
+                                 ByVal left As Integer,
+                                 ByVal top As Integer,
+                                 ByVal minimum As Integer,
+                                 ByVal maximum As Integer,
+                                 ByRef track As TrackBar,
+                                 ByRef number As NumericUpDown)
+        Dim label As New Label With {
+            .Text = caption,
+            .AutoSize = False,
+            .Location = New Point(left, top),
+            .Size = New Size(185, 18),
+            .TextAlign = ContentAlignment.MiddleLeft
+        }
+        track = New TrackBar With {
+            .Minimum = minimum,
+            .Maximum = maximum,
+            .Value = 0,
+            .TickStyle = TickStyle.None,
+            .SmallChange = 1,
+            .LargeChange = Math.Max(1, (maximum - minimum) \ 20),
+            .AutoSize = False,
+            .Location = New Point(left, top + 20),
+            .Size = New Size(132, 26)
+        }
+        number = New NumericUpDown With {
+            .Minimum = minimum,
+            .Maximum = maximum,
+            .Value = 0,
+            .Increment = 1,
+            .Location = New Point(left + 137, top + 21),
+            .Size = New Size(55, 21)
+        }
+        parent.Controls.Add(label)
+        parent.Controls.Add(track)
+        parent.Controls.Add(number)
+    End Sub
+
+    Private Sub SetMaskRefinementValues(ByVal edgeSoftness As Integer,
+                                        ByVal outwardDiffusion As Integer,
+                                        ByVal shiftEdge As Integer)
+        syncingMaskControls = True
+        Try
+            SetMaskPairValue(trkMaskEdgeSoftness, numericMaskEdgeSoftness, edgeSoftness)
+            SetMaskPairValue(trkMaskOutwardDiffusion, numericMaskOutwardDiffusion, outwardDiffusion)
+            SetMaskPairValue(trkMaskShiftEdge, numericMaskShiftEdge, shiftEdge)
+        Finally
+            syncingMaskControls = False
+        End Try
+    End Sub
+
+    Private Shared Sub SetMaskPairValue(ByVal track As TrackBar,
+                                        ByVal number As NumericUpDown,
+                                        ByVal value As Integer)
+        value = Math.Max(track.Minimum, Math.Min(track.Maximum, value))
+        track.Value = value
+        number.Value = value
+    End Sub
+
+    Private Sub SetMaskRefinementEnabled(ByVal enabled As Boolean)
+        For Each control As Control In grpMaskRefinement.Controls
+            If control IsNot lblMaskRefinementStatus Then control.Enabled = enabled
+        Next
+        lblMaskRefinementStatus.Text = If(enabled,
+            "Snippet alpha only; source color and brightness stay unchanged.",
+            "The selected snippet does not contain an image.")
+    End Sub
+
+    Private Sub MaskTrackChanged(ByVal sender As Object, ByVal e As EventArgs) Handles trkMaskShiftEdge.ValueChanged, trkMaskEdgeSoftness.ValueChanged, trkMaskOutwardDiffusion.ValueChanged
+        If syncingMaskControls Then Return
+        syncingMaskControls = True
+        Try
+            If sender Is trkMaskShiftEdge Then numericMaskShiftEdge.Value = trkMaskShiftEdge.Value
+            If sender Is trkMaskEdgeSoftness Then numericMaskEdgeSoftness.Value = trkMaskEdgeSoftness.Value
+            If sender Is trkMaskOutwardDiffusion Then numericMaskOutwardDiffusion.Value = trkMaskOutwardDiffusion.Value
+        Finally
+            syncingMaskControls = False
+        End Try
+        MaskRefinementChanged()
+    End Sub
+
+    Private Sub MaskNumberChanged(ByVal sender As Object, ByVal e As EventArgs) Handles numericMaskShiftEdge.ValueChanged, numericMaskEdgeSoftness.ValueChanged, numericMaskOutwardDiffusion.ValueChanged
+        If syncingMaskControls Then Return
+        syncingMaskControls = True
+        Try
+            If sender Is numericMaskShiftEdge Then trkMaskShiftEdge.Value = CInt(numericMaskShiftEdge.Value)
+            If sender Is numericMaskEdgeSoftness Then trkMaskEdgeSoftness.Value = CInt(numericMaskEdgeSoftness.Value)
+            If sender Is numericMaskOutwardDiffusion Then trkMaskOutwardDiffusion.Value = CInt(numericMaskOutwardDiffusion.Value)
+        Finally
+            syncingMaskControls = False
+        End Try
+        MaskRefinementChanged()
+    End Sub
+
+    Private Sub MaskRefinementChanged()
+        If ignoreChange Then Return
+        IsDirty = True
+        QueueSnippetPreview()
     End Sub
 
     Private Sub BrightnessTrackChanged(sender As Object, e As EventArgs) Handles trkBrightness.ValueChanged
@@ -422,28 +572,10 @@ Public Class formSnippitSettings
     End Sub
 
     Private Sub ApplyBrightnessPreview(ByVal value As Integer)
-        If previewBulb Is Nothing Then Return
-        value = Math.Max(0, Math.Min(200, value))
-        If previewBulb.SnippitInfo.Brightness <> value Then
-            previewBulb.SnippitInfo.Brightness = value
-            previewBulb.IsIlluminatedImageDirty = True
-        End If
-        If Backglass.currentTabPage IsNot Nothing Then Backglass.currentTabPage.Refresh()
-    End Sub
-
-    Private Sub BehindCanvasChanged(sender As Object, e As EventArgs) Handles chkBehindCanvas.CheckedChanged
-        If ignoreChange Then Return
-        IsDirty = True
-        ApplyBehindCanvasPreview(chkBehindCanvas.Checked)
-    End Sub
-
-    Private Sub ApplyBehindCanvasPreview(ByVal value As Boolean)
-        If previewBulb Is Nothing Then Return
-        If previewBulb.SnippitInfo.BehindCanvas <> value Then
-            previewBulb.SnippitInfo.BehindCanvas = value
-            previewBulb.IsIlluminatedImageDirty = True
-        End If
-        If Backglass.currentTabPage IsNot Nothing Then Backglass.currentTabPage.Refresh()
+        ' Appearance changes remain local to this dialog until Save & Close.
+        ' RefreshSnippetPreviewSource temporarily applies the pending values
+        ' only while composing the embedded preview, then restores the model.
+        QueueSnippetPreview()
     End Sub
 
     Private Sub BuildAutomaticRotationSection()
@@ -585,6 +717,480 @@ Public Class formSnippitSettings
         btnCancel.Top = newButtonY
     End Sub
 
+    Private Sub BuildSnippetManagedLayout()
+        Dim accent As Color = Color.FromArgb(255, 153, 0)
+        Dim background As Color = Color.FromArgb(18, 20, 22)
+        Dim panelColor As Color = Color.FromArgb(27, 29, 31)
+
+        Text = "Snippet"
+        ClientSize = New Size(1260, 780)
+        MinimumSize = New Size(1180, 700)
+        MaximumSize = Size.Empty
+        FormBorderStyle = FormBorderStyle.Sizable
+        MaximizeBox = True
+        MinimizeBox = False
+        DoubleBuffered = True
+        Font = New Font("Tahoma", 9.0F)
+        BackColor = background
+        ForeColor = Color.WhiteSmoke
+
+        snippetLayoutRoot = New TableLayoutPanel With {
+            .Dock = DockStyle.Fill,
+            .ColumnCount = 2,
+            .RowCount = 1,
+            .Padding = New Padding(15, 18, 15, 10),
+            .Margin = Padding.Empty,
+            .BackColor = background
+        }
+        snippetLayoutRoot.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 555.0F))
+        snippetLayoutRoot.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
+        snippetLayoutRoot.RowStyles.Add(New RowStyle(SizeType.Percent, 100.0F))
+
+        snippetLeftPanel = New Panel With {
+            .Dock = DockStyle.Fill,
+            .Margin = Padding.Empty,
+            .AutoScroll = True,
+            .BackColor = background
+        }
+        snippetLeftContent = New Panel With {
+            .Location = Point.Empty,
+            .Size = New Size(540, 560),
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left,
+            .BackColor = background
+        }
+        snippetRightLayout = New TableLayoutPanel With {
+            .Dock = DockStyle.Fill,
+            .ColumnCount = 1,
+            .RowCount = 2,
+            .Margin = New Padding(5, 0, 0, 0),
+            .Padding = Padding.Empty,
+            .BackColor = background
+        }
+        snippetRightLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
+        snippetRightLayout.RowStyles.Add(New RowStyle(SizeType.Percent, 100.0F))
+        snippetRightLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 48.0F))
+        snippetActionPanel = New FlowLayoutPanel With {
+            .Dock = DockStyle.Fill,
+            .FlowDirection = FlowDirection.RightToLeft,
+            .WrapContents = False,
+            .Margin = Padding.Empty,
+            .Padding = New Padding(0, 5, 0, 5),
+            .BackColor = background
+        }
+
+        Dim title As New Label With {
+            .Text = "▣  Snippet",
+            .Left = 9, .Top = 0, .Width = 430, .Height = 42,
+            .Font = New Font("Tahoma", 20.0F, FontStyle.Bold),
+            .ForeColor = accent
+        }
+        Dim description As New Label With {
+            .Text = "Adjust the selected snippet settings and see the complete backglass update live.",
+            .Left = 11, .Top = 43, .Width = 440, .Height = 38,
+            .ForeColor = Color.Gainsboro
+        }
+        grpAppearance.SetBounds(10, 88, 520, grpAppearance.Height)
+        grpAppearance.ForeColor = accent
+        grpAppearance.BackColor = panelColor
+        grpMaskRefinement.SetBounds(10, grpAppearance.Bottom + 8, 520, grpMaskRefinement.Height)
+        grpMaskRefinement.ForeColor = accent
+        grpMaskRefinement.BackColor = panelColor
+        lblMaskRefinementStatus.Width = grpMaskRefinement.Width - 32
+        grpAutomaticRotation.SetBounds(10, grpMaskRefinement.Bottom + 8, 520, grpAutomaticRotation.Height)
+        grpAutomaticRotation.ForeColor = accent
+        grpAutomaticRotation.BackColor = panelColor
+
+        snippetLeftContent.Controls.Add(title)
+        snippetLeftContent.Controls.Add(description)
+        snippetLeftContent.Controls.Add(grpAppearance)
+        snippetLeftContent.Controls.Add(grpMaskRefinement)
+        snippetLeftContent.Controls.Add(grpAutomaticRotation)
+        snippetLeftContent.Size = New Size(540, grpAutomaticRotation.Bottom + 20)
+        snippetLeftPanel.Controls.Add(snippetLeftContent)
+        snippetLeftPanel.AutoScrollMinSize = snippetLeftContent.Size
+
+        BuildSnippetPreviewUi(accent, panelColor)
+
+        btnOk.Text = "✓  Save & Close"
+        btnOk.Size = New Size(146, 38)
+        btnOk.FlatStyle = FlatStyle.Flat
+        btnOk.BackColor = accent
+        btnOk.ForeColor = Color.Black
+        btnOk.Font = New Font("Tahoma", 10.0F, FontStyle.Bold)
+        btnOk.Margin = Padding.Empty
+        btnCancel.Text = "Cancel"
+        btnCancel.Size = New Size(126, 38)
+        btnCancel.FlatStyle = FlatStyle.Flat
+        btnCancel.Margin = New Padding(10, 0, 0, 0)
+        StyleSnippetButton(btnCancel)
+
+        Controls.Add(snippetLayoutRoot)
+        snippetLayoutRoot.Controls.Add(snippetLeftPanel, 0, 0)
+        snippetLayoutRoot.Controls.Add(snippetRightLayout, 1, 0)
+        snippetRightLayout.Controls.Add(snippetPreviewGroup, 0, 0)
+        snippetRightLayout.Controls.Add(snippetActionPanel, 0, 1)
+        snippetActionPanel.Controls.Add(btnCancel)
+        snippetActionPanel.Controls.Add(btnOk)
+        snippetLayoutRoot.BringToFront()
+
+        AddHandler Me.Resize, AddressOf SnippetSettings_Resize
+        AddHandler snippetPreviewGroup.Resize, AddressOf SnippetPreviewGroup_Resize
+        LayoutSnippetPreview()
+    End Sub
+
+    Private Sub BuildSnippetPreviewUi(ByVal accent As Color, ByVal panelColor As Color)
+        snippetPreviewGroup = New GroupBox With {
+            .Text = "  LIVE SNIPPET PREVIEW",
+            .Size = New Size(700, 690),
+            .Dock = DockStyle.Fill,
+            .Margin = Padding.Empty,
+            .ForeColor = accent,
+            .BackColor = panelColor,
+            .Font = New Font("Tahoma", 9.0F, FontStyle.Bold)
+        }
+        snippetPreviewGroup.Controls.Add(New Label With {
+            .Text = "Live Snippet Result",
+            .Left = 14, .Top = 29, .Width = 665, .Height = 24,
+            .TextAlign = ContentAlignment.MiddleCenter,
+            .ForeColor = Color.WhiteSmoke,
+            .Font = New Font("Tahoma", 9.0F),
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        })
+        snippetPreviewBox = New EditorPreviewPictureBox With {
+            .Left = 14, .Top = 57, .Width = 665, .Height = 500,
+            .BackColor = Color.FromArgb(11, 12, 13),
+            .BorderStyle = BorderStyle.FixedSingle,
+            .SizeMode = PictureBoxSizeMode.Normal,
+            .TabStop = True
+        }
+        snippetPreviewZoomOutButton = New Button With {.Text = "−", .Width = 42, .Height = 29, .FlatStyle = FlatStyle.Flat}
+        snippetPreviewZoomInButton = New Button With {.Text = "+", .Width = 42, .Height = 29, .FlatStyle = FlatStyle.Flat}
+        snippetPreviewFitButton = New Button With {.Text = "Fit", .Width = 58, .Height = 29, .FlatStyle = FlatStyle.Flat}
+        snippetPreviewActualButton = New Button With {.Text = "100%", .Width = 66, .Height = 29, .FlatStyle = FlatStyle.Flat}
+        For Each button As Button In New Button() {snippetPreviewZoomOutButton, snippetPreviewZoomInButton, snippetPreviewFitButton, snippetPreviewActualButton}
+            StyleSnippetButton(button)
+            snippetPreviewGroup.Controls.Add(button)
+        Next
+        snippetPreviewZoomLabel = New Label With {
+            .Text = "Fit", .Width = 62, .Height = 22,
+            .TextAlign = ContentAlignment.MiddleCenter,
+            .ForeColor = accent,
+            .Font = New Font("Tahoma", 8.25F, FontStyle.Bold)
+        }
+        snippetPreviewStatus = New Label With {
+            .Text = "Preparing preview...", .Width = 240, .Height = 36,
+            .TextAlign = ContentAlignment.MiddleCenter,
+            .ForeColor = Color.Silver,
+            .Font = New Font("Tahoma", 8.25F)
+        }
+        snippetPreviewGroup.Controls.Add(snippetPreviewBox)
+        snippetPreviewGroup.Controls.Add(snippetPreviewZoomLabel)
+        snippetPreviewGroup.Controls.Add(snippetPreviewStatus)
+
+        AddHandler snippetPreviewZoomOutButton.Click, AddressOf SnippetPreviewZoomOut_Click
+        AddHandler snippetPreviewZoomInButton.Click, AddressOf SnippetPreviewZoomIn_Click
+        AddHandler snippetPreviewFitButton.Click, AddressOf SnippetPreviewFit_Click
+        AddHandler snippetPreviewActualButton.Click, AddressOf SnippetPreviewActual_Click
+        AddHandler snippetPreviewBox.MouseWheel, AddressOf SnippetPreview_MouseWheel
+        AddHandler snippetPreviewBox.MouseDown, AddressOf SnippetPreview_MouseDown
+        AddHandler snippetPreviewBox.MouseMove, AddressOf SnippetPreview_MouseMove
+        AddHandler snippetPreviewBox.MouseUp, AddressOf SnippetPreview_MouseUp
+        AddHandler snippetPreviewBox.MouseLeave, AddressOf SnippetPreview_MouseLeave
+        AddHandler snippetPreviewBox.MouseEnter, AddressOf SnippetPreview_MouseEnter
+        AddHandler snippetPreviewBox.DoubleClick, AddressOf SnippetPreview_DoubleClick
+
+        snippetPreviewTimer = New Timer With {.Interval = 75}
+        AddHandler snippetPreviewTimer.Tick, AddressOf SnippetPreviewTimer_Tick
+    End Sub
+
+    Private Sub StyleSnippetButton(ByVal button As Button)
+        button.BackColor = Color.FromArgb(38, 40, 43)
+        button.ForeColor = Color.WhiteSmoke
+        button.FlatAppearance.BorderColor = Color.FromArgb(78, 80, 84)
+        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 54, 57)
+        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(64, 66, 70)
+    End Sub
+
+    Private Sub SnippetSettings_Resize(ByVal sender As Object, ByVal e As EventArgs)
+        LayoutSnippetPreview()
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub SnippetPreviewGroup_Resize(ByVal sender As Object, ByVal e As EventArgs)
+        LayoutSnippetPreview()
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub LayoutSnippetPreview()
+        If snippetPreviewGroup Is Nothing OrElse snippetPreviewBox Is Nothing Then Return
+        Dim controlsTop As Integer = Math.Max(245, snippetPreviewGroup.ClientSize.Height - 48)
+        snippetPreviewBox.SetBounds(14, 57,
+                                    Math.Max(300, snippetPreviewGroup.ClientSize.Width - 28),
+                                    Math.Max(180, controlsTop - 65))
+        snippetPreviewZoomOutButton.SetBounds(14, controlsTop, 42, 29)
+        snippetPreviewZoomInButton.SetBounds(61, controlsTop, 42, 29)
+        snippetPreviewFitButton.SetBounds(108, controlsTop, 58, 29)
+        snippetPreviewActualButton.SetBounds(171, controlsTop, 66, 29)
+        snippetPreviewZoomLabel.SetBounds(246, controlsTop + 4, 62, 22)
+        snippetPreviewStatus.SetBounds(Math.Max(316, snippetPreviewGroup.ClientSize.Width - 250), controlsTop - 3, 240, 36)
+    End Sub
+
+    Private Sub QueueSnippetPreview()
+        If snippetPreviewTimer Is Nothing Then Return
+        snippetPreviewPending = True
+        If Not snippetPreviewTimer.Enabled Then snippetPreviewTimer.Start()
+    End Sub
+
+    Private Sub SnippetPreviewTimer_Tick(ByVal sender As Object, ByVal e As EventArgs)
+        snippetPreviewTimer.Stop()
+        If Not snippetPreviewPending Then Return
+        snippetPreviewPending = False
+        RefreshSnippetPreviewSource()
+        If snippetPreviewPending Then snippetPreviewTimer.Start()
+    End Sub
+
+    Private Sub RefreshSnippetPreviewSource()
+        If snippetPreviewBox Is Nothing Then Return
+        Dim pendingBrightness As Integer = Math.Max(0, Math.Min(200, CInt(numericBrightness.Value)))
+        Dim pendingMaskShiftEdge As Integer = CInt(numericMaskShiftEdge.Value)
+        Dim pendingMaskEdgeSoftness As Integer = CInt(numericMaskEdgeSoftness.Value)
+        Dim pendingMaskOutwardDiffusion As Integer = CInt(numericMaskOutwardDiffusion.Value)
+
+        Dim previewImages As New Generic.Dictionary(Of Illumination.BulbInfo, Bitmap)()
+        Dim unionBounds As Rectangle = Rectangle.Empty
+        Try
+            For Each previewBulb As Illumination.BulbInfo In previewBulbs
+                If previewBulb Is Nothing OrElse previewBulb.Image Is Nothing Then Continue For
+                Dim previewImage As Bitmap = CreatePendingSnippetPreviewImage(previewBulb,
+                                                                               pendingBrightness,
+                                                                               pendingMaskShiftEdge,
+                                                                               pendingMaskEdgeSoftness,
+                                                                               pendingMaskOutwardDiffusion)
+                If previewImage Is Nothing Then Continue For
+                previewImages(previewBulb) = previewImage
+                Dim placement As New Rectangle(previewBulb.Location, previewBulb.Size)
+                If placement.Width <= 0 OrElse placement.Height <= 0 Then placement.Size = previewImage.Size
+                unionBounds = If(unionBounds.IsEmpty, placement, Rectangle.Union(unionBounds, placement))
+            Next
+
+            If previewImages.Count = 0 OrElse unionBounds.Width <= 0 OrElse unionBounds.Height <= 0 Then
+                snippetPreviewStatus.Text = "No selected snippet image is available for preview."
+                If snippetPreviewSource IsNot Nothing Then snippetPreviewSource.Dispose() : snippetPreviewSource = Nothing
+                SetSnippetPreviewImage(Nothing)
+                Return
+            End If
+
+            Dim rendered As Bitmap
+            If previewImages.Count = 1 Then
+                rendered = New Bitmap(previewImages.Values.First())
+            Else
+                rendered = New Bitmap(unionBounds.Width, unionBounds.Height, Imaging.PixelFormat.Format32bppArgb)
+                Using graphics As Graphics = Graphics.FromImage(rendered)
+                    graphics.Clear(Color.Transparent)
+                    graphics.CompositingMode = Drawing2D.CompositingMode.SourceOver
+                    graphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
+                    graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
+                    For Each previewBulb As Illumination.BulbInfo In previewBulbs
+                        If Not previewImages.ContainsKey(previewBulb) Then Continue For
+                        Dim placement As New Rectangle(previewBulb.Location.X - unionBounds.X,
+                                                       previewBulb.Location.Y - unionBounds.Y,
+                                                       previewBulb.Size.Width,
+                                                       previewBulb.Size.Height)
+                        If placement.Width <= 0 OrElse placement.Height <= 0 Then placement.Size = previewImages(previewBulb).Size
+                        graphics.DrawImage(previewImages(previewBulb), placement)
+                    Next
+                End Using
+            End If
+
+            If snippetPreviewSource IsNot Nothing Then snippetPreviewSource.Dispose()
+            snippetPreviewSource = rendered
+            snippetPreviewStatus.Text = If(previewImages.Count > 1,
+                                           "Live preview — selected snippets only (" & previewImages.Count.ToString() & ")",
+                                           "Live preview — selected snippet only")
+            RefreshSnippetPreviewImage()
+        Finally
+            For Each previewImage As Bitmap In previewImages.Values
+                previewImage.Dispose()
+            Next
+        End Try
+    End Sub
+
+    Private Function CreatePendingSnippetPreviewImage(ByVal previewBulb As Illumination.BulbInfo,
+                                                      ByVal brightness As Integer,
+                                                      ByVal maskShiftEdge As Integer,
+                                                      ByVal maskEdgeSoftness As Integer,
+                                                      ByVal maskOutwardDiffusion As Integer) As Bitmap
+        Dim adjusted As Image = Illumination.Lights.CreateBrightnessAdjustedSnippet(previewBulb.Image, brightness)
+        Dim ownsAdjusted As Boolean = Not Object.ReferenceEquals(adjusted, previewBulb.Image)
+        Try
+            If Not String.IsNullOrEmpty(previewBulb.SelectionMaskData) Then
+                Dim isInfinity As Boolean = Not String.IsNullOrEmpty(previewBulb.SnippitInfo.InfinityLightsGroup)
+                Return Illumination.Lights.CreateSelectionMaskedSnippet(adjusted,
+                                                                        previewBulb.SelectionMaskData,
+                                                                        New Rectangle(previewBulb.Location, previewBulb.Size),
+                                                                        True,
+                                                                        If(isInfinity, previewBulb.MaskRadius, 0),
+                                                                        If(isInfinity, previewBulb.MaskSmooth, 0),
+                                                                        If(isInfinity, previewBulb.MaskFeather, 0),
+                                                                        If(isInfinity, previewBulb.MaskShiftEdge, maskShiftEdge),
+                                                                        If(isInfinity, 0, maskEdgeSoftness),
+                                                                        If(isInfinity, 0, maskOutwardDiffusion))
+            End If
+            Return Illumination.Lights.CreateAlphaRefinedSnippet(adjusted,
+                                                                 0,
+                                                                 0,
+                                                                 0,
+                                                                 maskShiftEdge,
+                                                                 maskEdgeSoftness,
+                                                                 maskOutwardDiffusion)
+        Finally
+            If ownsAdjusted Then adjusted.Dispose()
+        End Try
+    End Function
+
+    Private Sub RefreshSnippetPreviewImage()
+        If snippetPreviewBox Is Nothing Then Return
+        SetSnippetPreviewImage(RenderSnippetPreviewCanvas(snippetPreviewSource, snippetPreviewBox.ClientSize))
+        If snippetPreviewZoomLabel IsNot Nothing Then
+            snippetPreviewZoomLabel.Text = If(snippetPreviewZoomPercent <= 0, "Fit", snippetPreviewZoomPercent.ToString() & "%")
+        End If
+    End Sub
+
+    Private Function RenderSnippetPreviewCanvas(ByVal source As Image, ByVal canvasSize As Size) As Bitmap
+        If source Is Nothing OrElse canvasSize.Width <= 0 OrElse canvasSize.Height <= 0 Then Return Nothing
+        Dim scale As Double = If(snippetPreviewZoomPercent <= 0,
+                                 Math.Min(canvasSize.Width / CDbl(source.Width), canvasSize.Height / CDbl(source.Height)),
+                                 snippetPreviewZoomPercent / 100.0R)
+        scale = Math.Max(0.05R, Math.Min(8.0R, scale))
+        Dim drawWidth As Integer = Math.Max(1, CInt(Math.Round(source.Width * scale)))
+        Dim drawHeight As Integer = Math.Max(1, CInt(Math.Round(source.Height * scale)))
+        Dim result As New Bitmap(canvasSize.Width, canvasSize.Height, Imaging.PixelFormat.Format32bppArgb)
+        Using graphics As Graphics = Graphics.FromImage(result)
+            graphics.Clear(Color.FromArgb(20, 21, 23))
+            Const checkerSize As Integer = 16
+            Using lightSquare As New SolidBrush(Color.FromArgb(43, 45, 48)),
+                  darkSquare As New SolidBrush(Color.FromArgb(28, 30, 33))
+                For y As Integer = 0 To canvasSize.Height - 1 Step checkerSize
+                    For x As Integer = 0 To canvasSize.Width - 1 Step checkerSize
+                        graphics.FillRectangle(If(((x \ checkerSize) + (y \ checkerSize)) Mod 2 = 0, lightSquare, darkSquare),
+                                               x, y, checkerSize, checkerSize)
+                    Next
+                Next
+            End Using
+            graphics.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic
+            graphics.PixelOffsetMode = Drawing2D.PixelOffsetMode.HighQuality
+            graphics.CompositingQuality = Drawing2D.CompositingQuality.HighQuality
+            Dim left As Integer = (canvasSize.Width - drawWidth) \ 2 + snippetPreviewPanOffset.X
+            Dim top As Integer = (canvasSize.Height - drawHeight) \ 2 + snippetPreviewPanOffset.Y
+            graphics.DrawImage(source, New Rectangle(left, top, drawWidth, drawHeight))
+        End Using
+        Return result
+    End Function
+
+    Private Sub SetSnippetPreviewImage(ByVal image As Image)
+        If snippetPreviewBox Is Nothing Then
+            If image IsNot Nothing Then image.Dispose()
+            Return
+        End If
+        Dim oldImage As Image = snippetPreviewBox.Image
+        snippetPreviewBox.Image = image
+        If oldImage IsNot Nothing Then oldImage.Dispose()
+    End Sub
+
+    Private Sub SnippetPreviewZoomOut_Click(ByVal sender As Object, ByVal e As EventArgs)
+        If snippetPreviewZoomPercent <= 0 Then snippetPreviewZoomPercent = GetSnippetFitZoomPercent()
+        snippetPreviewZoomPercent = Math.Max(10, snippetPreviewZoomPercent - 25)
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub SnippetPreviewZoomIn_Click(ByVal sender As Object, ByVal e As EventArgs)
+        If snippetPreviewZoomPercent <= 0 Then snippetPreviewZoomPercent = GetSnippetFitZoomPercent()
+        snippetPreviewZoomPercent = Math.Min(800, snippetPreviewZoomPercent + 25)
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub SnippetPreviewFit_Click(ByVal sender As Object, ByVal e As EventArgs)
+        snippetPreviewZoomPercent = 0
+        snippetPreviewPanOffset = Point.Empty
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub SnippetPreviewActual_Click(ByVal sender As Object, ByVal e As EventArgs)
+        snippetPreviewZoomPercent = 100
+        snippetPreviewPanOffset = Point.Empty
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub SnippetPreview_MouseWheel(ByVal sender As Object, ByVal e As MouseEventArgs)
+        If snippetPreviewBox Is Nothing Then Return
+        Dim oldZoom As Integer = snippetPreviewZoomPercent
+        If oldZoom <= 0 Then oldZoom = GetSnippetFitZoomPercent()
+        Dim newZoom As Integer = If(e.Delta > 0, Math.Min(800, oldZoom + 25), If(e.Delta < 0, Math.Max(10, oldZoom - 25), oldZoom))
+        If newZoom = oldZoom Then Return
+        Dim canvasCenter As New Point(snippetPreviewBox.ClientSize.Width \ 2, snippetPreviewBox.ClientSize.Height \ 2)
+        Dim relativeX As Double = e.X - canvasCenter.X - snippetPreviewPanOffset.X
+        Dim relativeY As Double = e.Y - canvasCenter.Y - snippetPreviewPanOffset.Y
+        Dim ratio As Double = newZoom / CDbl(oldZoom)
+        snippetPreviewPanOffset = New Point(
+            CInt(Math.Round(e.X - canvasCenter.X - relativeX * ratio)),
+            CInt(Math.Round(e.Y - canvasCenter.Y - relativeY * ratio)))
+        snippetPreviewZoomPercent = newZoom
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub SnippetPreview_MouseDown(ByVal sender As Object, ByVal e As MouseEventArgs)
+        If e.Button <> MouseButtons.Left OrElse snippetPreviewBox Is Nothing Then Return
+        snippetPreviewIsPanning = True
+        snippetPreviewPanStart = e.Location
+        snippetPreviewPanStartOffset = snippetPreviewPanOffset
+        snippetPreviewBox.Cursor = Cursors.Hand
+        snippetPreviewBox.Capture = True
+    End Sub
+
+    Private Sub SnippetPreview_MouseMove(ByVal sender As Object, ByVal e As MouseEventArgs)
+        If Not snippetPreviewIsPanning Then Return
+        snippetPreviewPanOffset = New Point(snippetPreviewPanStartOffset.X + e.X - snippetPreviewPanStart.X,
+                                            snippetPreviewPanStartOffset.Y + e.Y - snippetPreviewPanStart.Y)
+        RefreshSnippetPreviewImage()
+    End Sub
+
+    Private Sub SnippetPreview_MouseUp(ByVal sender As Object, ByVal e As MouseEventArgs)
+        If e.Button = MouseButtons.Left Then EndSnippetPreviewPan()
+    End Sub
+
+    Private Sub SnippetPreview_MouseLeave(ByVal sender As Object, ByVal e As EventArgs)
+        If snippetPreviewIsPanning AndAlso Control.MouseButtons = MouseButtons.None Then EndSnippetPreviewPan()
+    End Sub
+
+    Private Sub SnippetPreview_MouseEnter(ByVal sender As Object, ByVal e As EventArgs)
+        If snippetPreviewBox IsNot Nothing Then snippetPreviewBox.Focus()
+    End Sub
+
+    Private Sub SnippetPreview_DoubleClick(ByVal sender As Object, ByVal e As EventArgs)
+        SnippetPreviewFit_Click(sender, e)
+    End Sub
+
+    Private Sub EndSnippetPreviewPan()
+        snippetPreviewIsPanning = False
+        If snippetPreviewBox IsNot Nothing Then
+            snippetPreviewBox.Capture = False
+            snippetPreviewBox.Cursor = Cursors.Default
+        End If
+    End Sub
+
+    Private Function GetSnippetFitZoomPercent() As Integer
+        If snippetPreviewSource Is Nothing OrElse snippetPreviewBox Is Nothing Then Return 100
+        Dim scale As Double = Math.Min(snippetPreviewBox.ClientSize.Width / CDbl(snippetPreviewSource.Width),
+                                       snippetPreviewBox.ClientSize.Height / CDbl(snippetPreviewSource.Height))
+        Return Math.Max(10, Math.Min(800, CInt(Math.Round(scale * 100.0R))))
+    End Function
+
+    Private Sub SnippetSettings_FormClosed(ByVal sender As Object, ByVal e As FormClosedEventArgs)
+        If snippetPreviewTimer IsNot Nothing Then snippetPreviewTimer.Stop()
+        If snippetPreviewSource IsNot Nothing Then snippetPreviewSource.Dispose() : snippetPreviewSource = Nothing
+        SetSnippetPreviewImage(Nothing)
+    End Sub
+
     Private Sub AutomaticRotationChanged(sender As Object, e As EventArgs) Handles chkAutomaticRotation.CheckedChanged, radAutomaticRotationContinuous.CheckedChanged, radAutomaticRotationTriggered.CheckedChanged, numericAutomaticRotationTriggerID.ValueChanged, radAutomaticRotationLamp.CheckedChanged, radAutomaticRotationSolenoid.CheckedChanged, radAutomaticRotationB2S.CheckedChanged, radAutomaticRotationSW.CheckedChanged, cmbAutomaticRotationDirection.SelectedIndexChanged, numericAutomaticRotationSteps.ValueChanged, numericAutomaticRotationInterval.ValueChanged, cmbRotationStopBehaviour.SelectedIndexChanged, numericMechID.ValueChanged
         ' numericMechID is created by InitializeComponent before the rebuilt
         ' rotation panel exists, so its initial Minimum/Value events are ignored.
@@ -641,7 +1247,10 @@ Public Class formSnippitSettings
                     If .ShowDialog(Me) = DialogResult.OK Then
                         Backglass.currentImages.RemoveByTypeAndName(Images.eImageInfoType.IlluminationSnippits, bulb.Name)
 
-                        bulb.Image = Bitmap.FromFile(.FileName).Copy(True)
+                        ' Copy the pixels and release the file so it is not left locked.
+                        Using loaded As Image = Bitmap.FromFile(.FileName)
+                            bulb.Image = loaded.Copy(True)
+                        End Using
                         bulb.Name = IO.Path.GetFileNameWithoutExtension(.FileName)
                         bulb.Size.Width = bulb.Image.Width
                         bulb.Size.Height = bulb.Image.Height
@@ -650,8 +1259,10 @@ Public Class formSnippitSettings
                         imageInfo.Text = bulb.Name
                         imageInfo.Image = bulb.Image
                         Backglass.currentImages.Insert(Images.eImageInfoType.Title4IlluminationSnippits, imageInfo)
+                        If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
 
                         B2SBackglassDesigner.formDesigner.RefreshImageInfoList()
+                        QueueSnippetPreview()
                     End If
                 End With
             End Using
@@ -672,7 +1283,9 @@ Public Class formSnippitSettings
 
             If trim_rect.X > 0 Or trim_rect.Y > 0 Or trim_rect.Width < selected_bulb.Image.Width Or trim_rect.Height < selected_bulb.Image.Height Then
                 Dim trimmed As New Bitmap(trim_rect.Width, trim_rect.Height, selected_bulb.Image.PixelFormat)
-                Graphics.FromImage(trimmed).DrawImage(selected_bulb.Image, New Rectangle(0, 0, trimmed.Width, trimmed.Height), trim_rect, System.Drawing.GraphicsUnit.Pixel)
+                Using trimGraphics As Graphics = Graphics.FromImage(trimmed)
+                    trimGraphics.DrawImage(selected_bulb.Image, New Rectangle(0, 0, trimmed.Width, trimmed.Height), trim_rect, System.Drawing.GraphicsUnit.Pixel)
+                End Using
 
                 For Each bulb As Illumination.BulbInfo In Backglass.currentBulbs
                     If bulb.Name = selected_bulb.Name Then
@@ -684,7 +1297,9 @@ Public Class formSnippitSettings
                 Next
 
                 Backglass.currentImages.SetNewImage(Images.eImageInfoType.IlluminationSnippits, selected_bulb.Name, selected_bulb.Image)
+                If Backglass.currentData IsNot Nothing Then Backglass.currentData.IsDirty = True
                 B2SBackglassDesigner.formDesigner.RefreshImageInfoList()
+                QueueSnippetPreview()
             End If
         End If
     End Sub

@@ -807,6 +807,7 @@ Public Class Server
                 Dim lampstate As Integer = CInt(lamps(i, 1))
                 B2SData.SetPivotTriggerState(B2SData.PivotLampIDs, lampid, If(lampstate > lampThreshold, 1, 0))
                 B2SData.FirePhysicsLaunchers(2, lampid, If(lampstate > lampThreshold, 1, 0))
+                B2SData.PathAnimTriggerChanged(2, lampid, If(lampstate > lampThreshold, 1, 0))
                 If lampstate > lampThreshold Then
                     If B2SData.UsedMotionPathStopLampIDs.ContainsKey(lampid) Then
                         For Each picture As B2SPictureBox In B2SData.UsedMotionPathStopLampIDs(lampid)
@@ -1046,6 +1047,7 @@ Public Class Server
                 Dim solenoidstate As Integer = CInt(solenoids(i, 1))
                 B2SData.SetPivotTriggerState(B2SData.PivotSolenoidIDs, solenoidid, solenoidstate)
                 B2SData.FirePhysicsLaunchers(1, solenoidid, solenoidstate)
+                B2SData.PathAnimTriggerChanged(1, solenoidid, If(solenoidstate <> 0, 1, 0))
                 If solenoidstate <> 0 Then
                     If B2SData.UsedMotionPathStopSolenoidIDs.ContainsKey(solenoidid) Then
                         For Each picture As B2SPictureBox In B2SData.UsedMotionPathStopSolenoidIDs(solenoidid)
@@ -2112,6 +2114,7 @@ Public Class Server
 
             B2SData.SetPivotTriggerState(B2SData.PivotB2SIDs, id, value)
             B2SData.FirePhysicsLaunchers(3, id, value)
+            B2SData.PathAnimTriggerChanged(3, id, value)
 
             If id >= 0 AndAlso id < motionPathB2SStates.Length AndAlso
                (B2SData.UsedMotionPathB2SIDs.ContainsKey(id) OrElse B2SData.UsedMotionPathStopB2SIDs.ContainsKey(id) OrElse B2SData.UsedMotionPathResumeB2SIDs.ContainsKey(id) OrElse B2SData.UsedMotionPathRemoveB2SIDs.ContainsKey(id)) Then
@@ -3142,6 +3145,11 @@ Public Class Server
             If B2SData.IsBackglassStartedAsEXE Then
                 B2SData.StopSwitchPulseBridge()
 
+                ' Forget this table's name, as the in-process backglass already does
+                ' through B2SData.ClearAll, so the next table started in the same VPX
+                ' session reads its own name instead of reusing this one.
+                B2SData.TableFileName = String.Empty
+
                 If process IsNot Nothing Then
                     Try
                         process.Kill()
@@ -3183,11 +3191,17 @@ Public Class Server
 
     Private Function RandomStarter(ByVal top As Integer) As Integer
 
+        ' Picks a random entry, avoiding a repeat of the last pick when there is
+        ' more than one. With a single entry the original loop could never end.
         Static lastone As Integer = -1
+        Static random As New Random()
+        If top <= 1 Then
+            lastone = 0
+            Return 0
+        End If
         Dim ret As Integer = -1
         Do Until ret >= 0 AndAlso ret < top AndAlso ret <> lastone
-            Dim random As Random = New Random(Date.Now.Millisecond)
-            ret = CInt(Math.Truncate(random.NextDouble() * top))
+            ret = random.Next(top)
         Loop
         lastone = ret
         Return ret
